@@ -1,11 +1,47 @@
-import { Pressable, StyleSheet, TextInput, View } from "react-native";
+import { type MenuAction, MenuView } from "@react-native-menu/menu";
+import { slashCommandQuery } from "@unison/client-core";
+import { Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 
 import { AttachmentMenu } from "./attachment-menu";
 import type { AttachmentChoice } from "./attachment-sheet";
+import { type SlashAutomation, SlashMenu } from "./composer-slash-menu";
 import { IconButton } from "./icon-button";
+import { Icon, type IconName } from "./icons";
 import { ModelSelector } from "./model-selector";
 import { colors, opacity, radii, spacing } from "./theme";
 import { fontFamily } from "./typography";
+
+type PermissionMode = "autonomous" | "human_in_the_loop" | "read_only";
+
+type PermissionModeMeta = {
+	description: string;
+	icon: IconName;
+	label: string;
+	value: PermissionMode;
+};
+
+// `as const` keeps this a non-empty tuple so the `?? permissionModes[0]` fallback
+// is always defined.
+const permissionModes = [
+	{
+		description: "Reads connected apps and runs internal saves; external writes stay unavailable.",
+		icon: "shield",
+		label: "Read only",
+		value: "read_only",
+	},
+	{
+		description: "Reads, internal saves, and low-risk external saves; asks before other changes.",
+		icon: "shield-check",
+		label: "Human in the loop",
+		value: "human_in_the_loop",
+	},
+	{
+		description: "Runs allowed external changes automatically; asks before sends or network.",
+		icon: "zap",
+		label: "Autonomous",
+		value: "autonomous",
+	},
+] as const satisfies readonly PermissionModeMeta[];
 
 // The active message composer: a growing text field with attach + model picker,
 // and a single trailing action that reflects intent — dictate when empty, send
@@ -17,6 +53,7 @@ import { fontFamily } from "./typography";
 export function Composer({
 	attachments = [],
 	autoFocus = false,
+	automations,
 	busy = false,
 	dictating = false,
 	model = "Auto",
@@ -24,14 +61,17 @@ export function Composer({
 	onAddAttachments,
 	onMic,
 	onModelPress,
+	onPermissionModeChange,
 	onSend,
 	onStop,
 	placeholder = "Ask anything",
+	permissionMode,
 	showModel = true,
 	value,
 }: {
 	attachments?: Array<{ status: "compressing" | "failed" | "uploaded" | "uploading" }>;
 	autoFocus?: boolean;
+	automations?: SlashAutomation[];
 	busy?: boolean;
 	dictating?: boolean;
 	model?: string;
@@ -39,9 +79,11 @@ export function Composer({
 	onChangeText?: (text: string) => void;
 	onMic?: () => void;
 	onModelPress?: () => void;
+	onPermissionModeChange?: (mode: PermissionMode) => void;
 	onSend?: () => void;
 	onStop?: () => void;
 	placeholder?: string;
+	permissionMode?: PermissionMode;
 	showModel?: boolean;
 	value: string;
 }) {
@@ -49,17 +91,20 @@ export function Composer({
 	const attachmentsReady =
 		hasAttachments && attachments.every((attachment) => attachment.status === "uploaded");
 	const sendDisabled = hasAttachments && !attachmentsReady;
-	const action =
-		dictating || busy
-			? dictating
-				? "dictating"
-				: "stop"
-			: value.trim().length > 0 || hasAttachments
-				? "send"
-				: "mic";
+	const hasDraft = value.trim().length > 0 || hasAttachments;
+	const action = dictating ? "dictating" : hasDraft ? "send" : busy ? "stop" : "mic";
+	// Slash menu: typing "/" (no whitespace yet) opens the automation command list.
+	const slashQuery = onChangeText ? slashCommandQuery(value) : null;
 
 	return (
 		<View style={styles.container}>
+			{slashQuery !== null ? (
+				<SlashMenu
+					automations={automations ?? []}
+					onSelect={(token) => onChangeText?.(token)}
+					query={slashQuery}
+				/>
+			) : null}
 			<TextInput
 				autoFocus={autoFocus}
 				multiline
@@ -85,6 +130,9 @@ export function Composer({
 						</AttachmentMenu>
 					) : null}
 					{showModel ? <ModelSelector model={model} onPress={onModelPress} /> : null}
+					{permissionMode && onPermissionModeChange ? (
+						<PermissionModeControl mode={permissionMode} onChange={onPermissionModeChange} />
+					) : null}
 				</View>
 				<TrailingAction
 					action={action}
@@ -95,6 +143,39 @@ export function Composer({
 				/>
 			</View>
 		</View>
+	);
+}
+
+// The permission-mode picker: a pill that opens a native pull-down menu (the
+// mobile analog of the web popover), listing the three modes with a checkmark on
+// the active one. Mirrors AttachmentMenu / ModelSelector.
+function PermissionModeControl({
+	mode,
+	onChange,
+}: {
+	mode: PermissionMode;
+	onChange: (mode: PermissionMode) => void;
+}) {
+	const active = permissionModes.find((option) => option.value === mode) ?? permissionModes[0];
+	const actions: MenuAction[] = permissionModes.map((option) => ({
+		id: option.value,
+		title: option.label,
+		subtitle: option.description,
+		state: option.value === mode ? "on" : "off",
+	}));
+
+	return (
+		<MenuView
+			actions={actions}
+			onPressAction={({ nativeEvent }) => onChange(nativeEvent.event as PermissionMode)}
+		>
+			{/* Non-interactive so the tap reaches the native menu rather than this pill. */}
+			<View pointerEvents="none" style={styles.modePill}>
+				<Icon color={colors.inkMuted} name={active.icon} size={14} />
+				<Text style={styles.modeLabel}>{active.label}</Text>
+				<Icon color={colors.inkSubtle} name="chevron-down" size={14} />
+			</View>
+		</MenuView>
 	);
 }
 
@@ -196,7 +277,9 @@ const styles = StyleSheet.create({
 	controlsLeft: {
 		alignItems: "center",
 		flexDirection: "row",
+		flexWrap: "wrap",
 		gap: spacing.xs,
+		flex: 1,
 	},
 	input: {
 		color: colors.ink,
@@ -206,6 +289,22 @@ const styles = StyleSheet.create({
 		maxHeight: 144,
 		minHeight: 28,
 		paddingTop: 2, // multiline TextInput optical fix — keeps the first line off the border
+	},
+	modeLabel: {
+		color: colors.inkMuted,
+		fontFamily: fontFamily.medium,
+		fontSize: 12,
+	},
+	modePill: {
+		alignItems: "center",
+		backgroundColor: colors.surface,
+		borderColor: colors.border,
+		borderRadius: radii.pill,
+		borderWidth: 1,
+		flexDirection: "row",
+		gap: spacing.xs,
+		paddingHorizontal: spacing.sm,
+		paddingVertical: spacing.xs,
 	},
 	pressed: {
 		opacity: opacity.pressed,

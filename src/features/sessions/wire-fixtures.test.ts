@@ -20,6 +20,19 @@ import { applyTurnEvent, emptyTurnRuntime, type TurnEvent, type TurnRuntime } fr
  * the reducer under test.
  */
 
+function statusForToolCompleted(event: WireStreamEvent): "completed" | "error" | "pending" {
+	if (event.status !== "failed") {
+		return "completed";
+	}
+	const output = event.output;
+	return output &&
+		typeof output === "object" &&
+		!Array.isArray(output) &&
+		(output as Record<string, unknown>).code === "needs_approval"
+		? "pending"
+		: "error";
+}
+
 function toTurnEvent(event: WireStreamEvent): TurnEvent | null {
 	switch (event.type) {
 		case "message.delta":
@@ -43,7 +56,7 @@ function toTurnEvent(event: WireStreamEvent): TurnEvent | null {
 				kind: "tool-completed",
 				output: event.output as Record<string, unknown> | undefined,
 				outputTruncated: event.outputTruncated === true,
-				status: event.status === "failed" ? "error" : "completed",
+				status: statusForToolCompleted(event),
 				tool: event.toolName as string | undefined,
 			};
 		case "reasoning.summary":

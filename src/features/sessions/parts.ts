@@ -71,7 +71,7 @@ export type TurnEvent =
 			kind: "tool-completed";
 			output?: Record<string, unknown>;
 			outputTruncated?: boolean;
-			status: "completed" | "error";
+			status: "completed" | "error" | "pending";
 			tool?: string;
 	  }
 	| { kind: "summary"; phrase: string }

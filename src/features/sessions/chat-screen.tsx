@@ -1,15 +1,19 @@
 import { groupParts, toolRowLabel } from "@unison/client-core";
 import type {
-	AgentToolApproval,
+	AgentToolApprovalDecisionRequest,
 	AppEvent,
 	AttachmentCreate,
+	ChatPermissionMode,
 	Session,
 	ThreadMessage,
+	ThreadMessageCreateRequest,
+	ThreadMessageListResponse,
+	ThreadMessageSendResponse,
 } from "@unison/contracts";
-import { sessionSchema, threadMessageSchema } from "@unison/contracts";
+import { DEFAULT_CHAT_COMPOSER_MODE, sessionSchema, threadMessageSchema } from "@unison/contracts";
 import * as Crypto from "expo-crypto";
 import { router, useLocalSearchParams } from "expo-router";
-import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
 	ActivityIndicator,
 	KeyboardAvoidingView,
@@ -25,15 +29,21 @@ import {
 	admitThreadMessage,
 	decideApproval,
 	listApprovals,
+	listAutomations,
 	listThreadEvents,
 	listThreadMessages,
+	MobileApiError,
 	sendThreadMessage,
 	stopThreadGeneration,
+	updateAgentAccountPolicy,
+	updateThreadPermissionMode,
 } from "../../lib/api";
+import { useApiQuery } from "../../lib/query";
 import { queryClient } from "../../lib/query-client";
 import { queryKeys } from "../../lib/query-keys";
 import type { AttachmentChoice } from "../../ui/attachment-sheet";
 import { Composer } from "../../ui/composer";
+import type { SlashAutomation } from "../../ui/composer-slash-menu";
 import { headerBarPaddingTop } from "../../ui/header-layout";
 import { IconButton } from "../../ui/icon-button";
 import { colors, radii, spacing } from "../../ui/theme";
@@ -65,12 +75,14 @@ import { ActivitySummaryLine } from "./components/activity-summary-line";
 import { AssistantMarkdown } from "./components/assistant-markdown";
 import { AttachmentStrip } from "./components/attachment-strip";
 import { MessageBubble } from "./components/message-bubble";
+import { PresentOptionsCard } from "./components/present-options-card";
 import { SuggestionChips } from "./components/suggestion-chips";
 import { TitleSkeleton } from "./components/title-skeleton";
 import { ToolGroup } from "./components/tool-group";
 import { TriggerReferenceCard } from "./components/trigger-reference-card";
 import { recoverComposerAfterFailedSend } from "./composer-send-state";
 import { ArtifactChip, isEmailModuleTool } from "./modules/artifact-chip";
+import { AutomationModuleSheet } from "./modules/automation-module-sheet";
 import { CaptureTranscriptSheet } from "./modules/capture-transcript-sheet";
 import { DocumentSheet } from "./modules/document-sheet";
 import { EmailModuleSheet } from "./modules/email-module-sheet";
@@ -90,6 +102,15 @@ import { useSessionTitlePending } from "./session-title";
 // The draft segment: /sessions/new opens the sheet empty; the first send
 // admits the thread and the URL is patched in place — never a route swap.
 const NEW_SESSION_SEGMENT = "new";
+const MAX_QUEUED_MESSAGES = 5;
+const THREAD_BUSY_RETRY_MS = 2500;
+
+type QueuedLocalMessage = {
+	attachments: ChatAttachmentDraft[];
+	error?: string | null;
+	id: string;
+	request: ThreadMessageCreateRequest;
+};
 
 const SUGGESTIONS = [
 	"Who have I promised to follow up with?",
@@ -117,6 +138,7 @@ type ChatTurnViewProps = {
 	turn: ChatTurn;
 	onOpenArtifact: (id: string) => void;
 	onOpenCapture: (id: string) => void;
+	onSelectOption: (label: string) => void;
 };
 
 // Shallow array equality by element reference. Settled turns keep stable
@@ -148,6 +170,7 @@ function turnPropsEqual(previous: ChatTurnViewProps, next: ChatTurnViewProps): b
 	return (
 		previous.onOpenArtifact === next.onOpenArtifact &&
 		previous.onOpenCapture === next.onOpenCapture &&
+		previous.onSelectOption === next.onSelectOption &&
 		a.id === b.id &&
 		a.userMessage === b.userMessage &&
 		a.activity === b.activity &&
@@ -166,6 +189,7 @@ function turnPropsEqual(previous: ChatTurnViewProps, next: ChatTurnViewProps): b
 const ChatTurnView = memo(function ChatTurnView({
 	onOpenArtifact,
 	onOpenCapture,
+	onSelectOption,
 	turn,
 }: ChatTurnViewProps) {
 	const userMessage = turn.userMessage;
@@ -178,7 +202,9 @@ const ChatTurnView = memo(function ChatTurnView({
 	// line only shows when the turn doesn't end on a live tool group
 	// (whose header carries the streaming state).
 	const blocks = groupParts(turn.parts, {
-		isStandalone: (part) => part.kind === "tool" && isEmailModuleTool(part.tool.tool),
+		isStandalone: (part) =>
+			part.kind === "tool" &&
+			(isEmailModuleTool(part.tool.tool) || part.tool.tool === "present_options"),
 	});
 	const lastIsToolGroup = blocks[blocks.length - 1]?.kind === "tools";
 
@@ -238,9 +264,19 @@ const ChatTurnView = memo(function ChatTurnView({
 					);
 				}
 
-				return block.part.kind === "tool" ? (
-					<ArtifactChip key={block.part.id} onOpen={onOpenArtifact} tool={block.part.tool} />
-				) : null;
+				if (block.part.kind !== "tool") {
+					return null;
+				}
+				if (block.part.tool.tool === "present_options") {
+					return (
+						<PresentOptionsCard
+							key={block.part.id}
+							onSelect={onSelectOption}
+							tool={block.part.tool}
+						/>
+					);
+				}
+				return <ArtifactChip key={block.part.id} onOpen={onOpenArtifact} tool={block.part.tool} />;
 			})}
 			{lastIsToolGroup ? null : (
 				<ActivitySummaryLine
@@ -271,6 +307,17 @@ function payloadRecord(
 	return value && typeof value === "object" && !Array.isArray(value)
 		? (value as Record<string, unknown>)
 		: undefined;
+}
+
+function toolCompletionStatus(
+	status: string | null,
+	output: Record<string, unknown> | undefined,
+): "completed" | "error" | "pending" {
+	if (status !== "failed") {
+		return "completed";
+	}
+
+	return payloadString(output ?? {}, "code") === "needs_approval" ? "pending" : "error";
 }
 
 function appEventThreadId(event: AppEvent): string | null {
@@ -326,6 +373,9 @@ export function ChatScreen() {
 	// the seed is never auto-sent — the user always pulls the trigger.
 	const [value, setValue] = useState(() => (startedAsDraft ? (draft ?? seed ?? "").trim() : ""));
 	const [attachments, setAttachments] = useState<ChatAttachmentDraft[]>([]);
+	const [permissionMode, setPermissionMode] = useState<ChatPermissionMode>(
+		DEFAULT_CHAT_COMPOSER_MODE,
+	);
 	const [streaming, setStreaming] = useState(false);
 	const [visibleGenerationActive, setVisibleGenerationActive] = useState(false);
 	// Note: this is the *run* id from the wire (turn.session.id), not the thread.
@@ -339,10 +389,11 @@ export function ChatScreen() {
 	const [activeCaptureId, setActiveCaptureId] = useState<string | null>(null);
 	// The document whose viewer drawer is open (tapped from the artifacts sheet).
 	const [activeDocumentId, setActiveDocumentId] = useState<string | null>(null);
+	// The automation whose overview drawer is open (tapped from the artifacts sheet).
+	const [activeAutomationId, setActiveAutomationId] = useState<string | null>(null);
 	// The session artifacts sheet (header button) — the index of everything in
 	// this chat: email drafts, documents, and the recording transcript.
 	const [artifactsOpen, setArtifactsOpen] = useState(false);
-	const [approvals, setApprovals] = useState<AgentToolApproval[]>([]);
 	// Live, event-sourced turn state (ordered parts + activity), keyed by turnId.
 	// Persisted messages remain the source of truth for history; this carries the
 	// chronological tool/text interleave + the bottom "thinking" line per turn.
@@ -351,63 +402,171 @@ export function ChatScreen() {
 	// message replaces it when the turn comes back, so sending reads as one
 	// uninterrupted motion instead of a wait.
 	const [pendingUserText, setPendingUserText] = useState<string | null>(null);
+	const [queuedMessages, setQueuedMessages] = useState<QueuedLocalMessage[]>([]);
+	const [queueSendingId, setQueueSendingId] = useState<string | null>(null);
+	const [queueRetryTick, setQueueRetryTick] = useState(0);
 	const [error, setError] = useState<string | null>(null);
-	const [loading, setLoading] = useState(!startedAsDraft);
 	const dictation = useDictation({
 		onTranscript: (text) => setValue((prev) => [prev.trim(), text].filter(Boolean).join(" ")),
 	});
 	const headerTitlePending = useSessionTitlePending(thread);
+	const activeThreadId = thread?.id ?? threadId ?? null;
+	const routeThreadId = !startedAsDraft && threadId ? threadId : null;
+	const threadMessagesQuery = useApiQuery(
+		queryKeys.threadMessages(routeThreadId ?? "draft"),
+		useCallback(
+			(token: string) => {
+				if (!routeThreadId) {
+					throw new Error("Missing thread id.");
+				}
+
+				return listThreadMessages(token, routeThreadId);
+			},
+			[routeThreadId],
+		),
+		{ enabled: routeThreadId !== null },
+	);
+	const threadEventsQuery = useApiQuery(
+		queryKeys.threadEvents(routeThreadId ?? "draft"),
+		useCallback(
+			(token: string) => {
+				if (!routeThreadId) {
+					throw new Error("Missing thread id.");
+				}
+
+				return listThreadEvents(token, routeThreadId);
+			},
+			[routeThreadId],
+		),
+		{ enabled: routeThreadId !== null },
+	);
+	const approvalsQuery = useApiQuery(
+		queryKeys.threadApprovals(activeThreadId ?? "none"),
+		useCallback(
+			(token: string) => {
+				if (!activeThreadId) {
+					throw new Error("Missing thread id.");
+				}
+
+				return listApprovals({
+					sessionId: activeThreadId,
+					status: "pending",
+					token,
+				});
+			},
+			[activeThreadId],
+		),
+		{ enabled: activeThreadId !== null },
+	);
+	const approvals = approvalsQuery.data ?? [];
+	const loading =
+		routeThreadId !== null && (threadMessagesQuery.loading || thread?.id !== routeThreadId);
+	const visibleError = error ?? threadMessagesQuery.error;
 
 	const processedGlobalSeqByThreadRef = useRef<Record<string, number>>({});
 	const scrollRef = useRef<ScrollView>(null);
 	const mountedRef = useRef(false);
-	const activeThreadId = thread?.id ?? threadId ?? null;
+	const queueRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+	const authSessionRef = useRef(session);
+	const activeThreadIdRef = useRef<string | null>(activeThreadId);
+	const queuedMessagesRef = useRef<QueuedLocalMessage[]>([]);
+	const queueSendingRef = useRef(false);
 
-	// Load the session's history. Avoids clobbering state once loaded.
 	useEffect(() => {
-		let cancelled = false;
+		if (thread?.permissionMode) {
+			setPermissionMode(thread.permissionMode);
+		}
+	}, [thread?.permissionMode]);
 
-		async function load() {
-			if (!session || !threadId || thread?.id === threadId) {
-				setLoading(false);
-				return;
-			}
+	const discardQueuedAttachments = useCallback((discardedAttachments: ChatAttachmentDraft[]) => {
+		const authSession = authSessionRef.current;
+		const storagePaths = Array.from(
+			new Set(
+				discardedAttachments
+					.map((attachment) => attachment.storagePath)
+					.filter((storagePath): storagePath is string => Boolean(storagePath)),
+			),
+		);
 
-			setLoading(true);
+		if (!authSession || storagePaths.length === 0) {
+			return;
+		}
 
-			try {
-				const response = await listThreadMessages(session.access_token, threadId);
+		for (const storagePath of storagePaths) {
+			void deleteStorageObject({
+				accessToken: authSession.access_token,
+				storagePath,
+			}).catch(() => undefined);
+		}
+	}, []);
 
-				if (!cancelled) {
-					setMessages(sortThreadMessages(response.messages));
-					setThread(response.thread);
+	useEffect(() => {
+		authSessionRef.current = session;
+	}, [session]);
 
-					const activeAssistant = response.messages.find(
-						(message) =>
-							message.role === "assistant" && message.status === "streaming" && message.sessionId,
-					);
-					setActiveTurnId(activeAssistant?.turnId ?? null);
-					setStreaming(Boolean(activeAssistant));
-					setVisibleGenerationActive(Boolean(activeAssistant));
-					setSessionId(activeAssistant?.sessionId ?? null);
-				}
-			} catch (loadError) {
-				if (!cancelled) {
-					setError(loadError instanceof Error ? loadError.message : String(loadError));
-				}
-			} finally {
-				if (!cancelled) {
-					setLoading(false);
-				}
+	useEffect(() => {
+		queuedMessagesRef.current = queuedMessages;
+	}, [queuedMessages]);
+
+	useEffect(() => {
+		if (activeThreadIdRef.current !== activeThreadId) {
+			queueSendingRef.current = false;
+			setQueueSendingId(null);
+			setQueuedMessages((current) => {
+				discardQueuedAttachments(current.flatMap((message) => message.attachments));
+				return [];
+			});
+
+			if (queueRetryTimerRef.current) {
+				clearTimeout(queueRetryTimerRef.current);
+				queueRetryTimerRef.current = null;
 			}
 		}
 
-		void load();
+		activeThreadIdRef.current = activeThreadId;
+	}, [activeThreadId, discardQueuedAttachments]);
 
-		return () => {
-			cancelled = true;
-		};
-	}, [session, threadId, thread?.id]);
+	// Route swaps reuse this sheet instance in a Stack; clear route-local state so
+	// stale content never flashes while the new thread query hydrates.
+	useEffect(() => {
+		if (routeThreadId && thread && thread.id !== routeThreadId) {
+			setMessages([]);
+			setThread(null);
+			setTurnRuntime({});
+			setStreaming(false);
+			setVisibleGenerationActive(false);
+			setSessionId(null);
+			setActiveTurnId(null);
+			setPendingUserText(null);
+		}
+	}, [routeThreadId, thread]);
+
+	// Load the session's history from TanStack Query. Revisits paint from memory
+	// immediately, while fresh reads still seed the existing local state machine.
+	useEffect(() => {
+		const response = threadMessagesQuery.data;
+
+		if (!response || !routeThreadId || response.thread.id !== routeThreadId) {
+			return;
+		}
+
+		const loadedMessages = sortThreadMessages(response.messages);
+		setMessages((current) =>
+			thread?.id === response.thread.id
+				? mergeThreadMessages(current, loadedMessages)
+				: loadedMessages,
+		);
+		setThread(response.thread);
+
+		const activeAssistant = loadedMessages.find(
+			(message) =>
+				message.role === "assistant" && message.status === "streaming" && message.sessionId,
+		);
+		setActiveTurnId(activeAssistant?.turnId ?? null);
+		setStreaming(Boolean(activeAssistant));
+		setVisibleGenerationActive(Boolean(activeAssistant));
+		setSessionId(activeAssistant?.sessionId ?? null);
+	}, [routeThreadId, thread?.id, threadMessagesQuery.data]);
 
 	// Past turns' tool cards (and the modules they open) live only in the durable
 	// event log, never in the text-only messages — so a reload would drop them.
@@ -415,79 +574,41 @@ export function ChatScreen() {
 	// still owns the in-flight turn (excluded server-side), and `updateTurn`
 	// ignores replays of turns this seed has already settled.
 	useEffect(() => {
-		if (!session || !threadId) {
+		const response = threadEventsQuery.data;
+
+		if (!response || response.events.length === 0) {
 			return;
 		}
 
-		let cancelled = false;
-
-		listThreadEvents(session.access_token, threadId)
-			.then((response) => {
-				if (cancelled || response.events.length === 0) {
-					return;
-				}
-
-				const seeded = buildRuntimeFromHistory(response.events);
-				setTurnRuntime((current) => ({ ...current, ...seeded }));
-			})
-			.catch(() => {
-				// Best-effort: a failed history fetch falls back to text-only past turns.
-			});
-
-		return () => {
-			cancelled = true;
-		};
-	}, [session, threadId]);
+		const seeded = buildRuntimeFromHistory(response.events);
+		setTurnRuntime((current) => ({ ...current, ...seeded }));
+	}, [threadEventsQuery.data]);
 
 	// Pending approvals for this session render inline where the turn paused
 	// (screens.md §3) — refreshed when the run yields for input or settles.
 	const refreshApprovals = useRef<() => void>(() => undefined);
 
 	useEffect(() => {
-		let cancelled = false;
+		refreshApprovals.current = () => void approvalsQuery.refresh();
+	}, [approvalsQuery.refresh]);
 
-		async function loadApprovals() {
-			if (!session || !activeThreadId) {
-				setApprovals([]);
-				return;
-			}
-
-			try {
-				const pending = await listApprovals({
-					sessionId: activeThreadId,
-					status: "pending",
-					token: session.access_token,
-				});
-
-				if (!cancelled) {
-					setApprovals(pending);
-				}
-			} catch {
-				if (!cancelled) {
-					setApprovals([]);
-				}
-			}
-		}
-
-		refreshApprovals.current = () => void loadApprovals();
-		void loadApprovals();
-
-		return () => {
-			cancelled = true;
-		};
-	}, [session, activeThreadId]);
-
-	async function decideSessionApproval(approvalId: string, decision: "approve" | "reject") {
+	async function decideSessionApproval(
+		approvalId: string,
+		request: AgentToolApprovalDecisionRequest,
+	) {
 		if (!session) {
 			return;
 		}
 
 		await decideApproval({
 			approvalId,
-			request: { decision },
+			request,
 			token: session.access_token,
 		});
 		void queryClient.invalidateQueries({ queryKey: queryKeys.approvalsPending });
+		if (activeThreadId) {
+			void queryClient.invalidateQueries({ queryKey: queryKeys.threadApprovals(activeThreadId) });
+		}
 		refreshApprovals.current();
 	}
 
@@ -517,8 +638,160 @@ export function ChatScreen() {
 
 		return () => {
 			mountedRef.current = false;
+			queueSendingRef.current = false;
+			discardQueuedAttachments(queuedMessagesRef.current.flatMap((message) => message.attachments));
+		};
+	}, [discardQueuedAttachments]);
+
+	useEffect(() => {
+		return () => {
+			if (queueRetryTimerRef.current) {
+				clearTimeout(queueRetryTimerRef.current);
+			}
 		};
 	}, []);
+
+	// biome-ignore lint/correctness/useExhaustiveDependencies: FIFO flush is keyed on queue/live state; helpers only touch refs and state setters.
+	useEffect(() => {
+		if (streaming || visibleGenerationActive) {
+			return;
+		}
+
+		const next = queuedMessages[0];
+		if (
+			!session ||
+			!thread ||
+			!next ||
+			next.error ||
+			queueSendingRef.current ||
+			queueRetryTimerRef.current
+		) {
+			return;
+		}
+
+		const activeSession = session;
+		const activeThread = thread;
+		const flushThreadId = activeThread.id;
+
+		async function flushQueuedMessage() {
+			queueSendingRef.current = true;
+			setQueueSendingId(next.id);
+			setError(null);
+
+			try {
+				const turn = await sendThreadMessage(
+					activeSession.access_token,
+					activeThread.id,
+					next.request,
+				);
+
+				if (!mountedRef.current || activeThreadIdRef.current !== flushThreadId) {
+					return;
+				}
+
+				applyAcceptedTurn(turn);
+				setQueuedMessages((current) =>
+					current[0]?.id === next.id
+						? current.slice(1)
+						: current.filter((message) => message.id !== next.id),
+				);
+			} catch (flushError) {
+				if (!mountedRef.current || activeThreadIdRef.current !== flushThreadId) {
+					return;
+				}
+
+				if (isThreadBusyError(flushError)) {
+					scheduleQueueRetry();
+					return;
+				}
+
+				setQueuedMessages((current) =>
+					current.map((message) =>
+						message.id === next.id
+							? {
+									...message,
+									error:
+										flushError instanceof Error
+											? flushError.message
+											: "Failed to send queued message.",
+								}
+							: message,
+					),
+				);
+			} finally {
+				if (mountedRef.current && activeThreadIdRef.current === flushThreadId) {
+					queueSendingRef.current = false;
+					setQueueSendingId(null);
+				}
+			}
+		}
+
+		void flushQueuedMessage();
+	}, [queueRetryTick, queuedMessages, session, streaming, thread, visibleGenerationActive]);
+
+	function patchThreadMessageCache(threadIdToPatch: string, nextMessages: ThreadMessage[]) {
+		queryClient.setQueryData<ThreadMessageListResponse>(
+			queryKeys.threadMessages(threadIdToPatch),
+			(current) =>
+				current
+					? {
+							...current,
+							messages: sortThreadMessages(mergeThreadMessages(current.messages, nextMessages)),
+						}
+					: current,
+		);
+	}
+
+	function patchThreadCache(nextThread: Session) {
+		queryClient.setQueryData<ThreadMessageListResponse>(
+			queryKeys.threadMessages(nextThread.id),
+			(current) => (current ? { ...current, thread: nextThread } : current),
+		);
+	}
+
+	function applyAcceptedTurn(
+		turn: ThreadMessageSendResponse,
+		options: { canonicalizeDraft?: boolean } = {},
+	) {
+		setThread(turn.thread);
+		queryClient.setQueryData<ThreadMessageListResponse>(
+			queryKeys.threadMessages(turn.thread.id),
+			(current) => ({
+				messages: sortThreadMessages(
+					mergeThreadMessages(current?.messages ?? [], [turn.userMessage, turn.assistantMessage]),
+				),
+				thread: turn.thread,
+			}),
+		);
+		setSessionId(turn.session.id);
+		setActiveTurnId(turn.session.turnId);
+		setStreaming(true);
+		setVisibleGenerationActive(true);
+		setMessages((current) =>
+			mergeThreadMessages(current, [turn.userMessage, turn.assistantMessage]),
+		);
+		setPendingUserText(null);
+
+		if (options.canonicalizeDraft) {
+			// Make the URL canonical without remounting: the screen already holds
+			// the thread, so the history-load effect short-circuits on the new id.
+			router.setParams({ sessionId: turn.thread.id });
+		}
+	}
+
+	function scheduleQueueRetry() {
+		if (queueRetryTimerRef.current) {
+			return;
+		}
+
+		queueRetryTimerRef.current = setTimeout(() => {
+			queueRetryTimerRef.current = null;
+			if (!mountedRef.current) {
+				return;
+			}
+			setQueueRetryTick((tick) => tick + 1);
+		}, THREAD_BUSY_RETRY_MS);
+	}
 
 	// Fold one stream event into a turn's ordered parts / activity. Lazily seeds a
 	// streaming runtime so the bottom "thinking" line appears the instant a turn
@@ -548,6 +821,7 @@ export function ChatScreen() {
 
 			if (nextThread) {
 				setThread(nextThread);
+				patchThreadCache(nextThread);
 			}
 
 			return;
@@ -574,6 +848,7 @@ export function ChatScreen() {
 			if (message) {
 				setActiveTurnId(message.turnId);
 				setMessages((current) => mergeThreadMessages(current, [message]));
+				patchThreadMessageCache(message.threadId, [message]);
 
 				if (event.type === "message.completed") {
 					// Fallback for missed deltas (late join / replay gap): append the
@@ -640,7 +915,8 @@ export function ChatScreen() {
 
 		if (event.type === "tool.completed") {
 			const toolCallId = payloadString(event.payload, "toolCallId");
-			const status = payloadString(event.payload, "status") === "failed" ? "error" : "completed";
+			const output = payloadRecord(event.payload, "output");
+			const status = toolCompletionStatus(payloadString(event.payload, "status"), output);
 
 			if (!toolCallId || !turnId) {
 				return;
@@ -649,7 +925,7 @@ export function ChatScreen() {
 			updateTurn(turnId, {
 				callId: toolCallId,
 				kind: "tool-completed",
-				output: payloadRecord(event.payload, "output"),
+				output,
 				outputTruncated: event.payload.outputTruncated === true,
 				status,
 				tool: payloadString(event.payload, "toolName") ?? undefined,
@@ -803,6 +1079,85 @@ export function ChatScreen() {
 		});
 	}
 
+	function enqueueLocalMessage(
+		request: ThreadMessageCreateRequest,
+		queuedAttachments: ChatAttachmentDraft[],
+	): boolean {
+		if (queuedMessages.length >= MAX_QUEUED_MESSAGES) {
+			setError(`You can queue up to ${MAX_QUEUED_MESSAGES} messages.`);
+			return false;
+		}
+
+		setQueuedMessages((current) =>
+			current.length >= MAX_QUEUED_MESSAGES
+				? current
+				: [
+						...current,
+						{
+							attachments: queuedAttachments.map((attachment) => ({ ...attachment })),
+							id: Crypto.randomUUID(),
+							request,
+						},
+					],
+		);
+		setError(null);
+		return true;
+	}
+
+	function isQueuedMessageLocked(id: string): boolean {
+		return queueSendingRef.current && queuedMessagesRef.current[0]?.id === id;
+	}
+
+	function removeQueuedMessage(id: string) {
+		if (isQueuedMessageLocked(id)) {
+			return;
+		}
+
+		setQueuedMessages((current) => {
+			const target = current.find((message) => message.id === id);
+
+			if (target) {
+				discardQueuedAttachments(target.attachments);
+			}
+
+			return current.filter((message) => message.id !== id);
+		});
+	}
+
+	function editQueuedMessage(message: QueuedLocalMessage) {
+		if (isQueuedMessageLocked(message.id)) {
+			return;
+		}
+
+		setQueuedMessages((current) => current.filter((queued) => queued.id !== message.id));
+		setValue(message.request.content);
+		setAttachments((current) => {
+			discardQueuedAttachments(current);
+			return message.attachments;
+		});
+		setError(null);
+	}
+
+	function changePermissionMode(mode: ChatPermissionMode) {
+		setPermissionMode(mode);
+		if (!session) {
+			return;
+		}
+		if (thread) {
+			void updateThreadPermissionMode(session.access_token, thread.id, {
+				permissionMode: mode,
+			})
+				.then((response) => setThread(response.thread))
+				.catch((modeError) =>
+					setError(modeError instanceof Error ? modeError.message : String(modeError)),
+				);
+		} else {
+			void updateAgentAccountPolicy(session.access_token, {
+				chatComposerMode: mode,
+			}).catch(() => undefined);
+		}
+	}
+
 	async function send(explicit?: string) {
 		const content = (explicit ?? value).trim();
 		const sendSnapshot = { attachments, content };
@@ -812,13 +1167,32 @@ export function ChatScreen() {
 		const hasPendingAttachments = attachments.some(
 			(attachment) => attachment.status !== "uploaded",
 		);
+		const request: ThreadMessageCreateRequest = {
+			attachments: attachmentPayload,
+			clientMessageId: Crypto.randomUUID(),
+			content,
+			permissionMode,
+		};
+
+		if (!session || hasPendingAttachments || (!content && attachmentPayload.length === 0)) {
+			return;
+		}
 
 		if (
-			!session ||
 			streaming ||
-			hasPendingAttachments ||
-			(!content && attachmentPayload.length === 0)
+			visibleGenerationActive ||
+			queueSendingRef.current ||
+			queuedMessages.length > 0
 		) {
+			if (!thread) {
+				setError("The session is still starting - try again in a moment.");
+				return;
+			}
+
+			if (enqueueLocalMessage(request, attachments)) {
+				setValue("");
+				setAttachments([]);
+			}
 			return;
 		}
 
@@ -840,32 +1214,22 @@ export function ChatScreen() {
 		const token = session.access_token;
 
 		try {
-			const clientMessageId = Crypto.randomUUID();
-			const request = { attachments: attachmentPayload, clientMessageId, content };
 			// First send from a draft admits the thread; later sends append to it.
 			const turn = target
 				? await sendThreadMessage(token, target.id, request)
 				: await admitThreadMessage(token, request);
 
-			setThread(turn.thread);
-			setSessionId(turn.session.id);
-			setActiveTurnId(turn.session.turnId);
-			setMessages((current) =>
-				mergeThreadMessages(current, [turn.userMessage, turn.assistantMessage]),
-			);
-			setPendingUserText(null);
-
-			if (!target) {
-				// Make the URL canonical without remounting: the screen already holds
-				// the thread, so the history-load effect short-circuits on the new id.
-				router.setParams({ sessionId: turn.thread.id });
-			}
+			applyAcceptedTurn(turn, { canonicalizeDraft: !target });
 		} catch (sendError) {
 			setStreaming(false);
 			setVisibleGenerationActive(false);
 			setSessionId(null);
 			setActiveTurnId(null);
 			setPendingUserText(null);
+
+			if (target && isThreadBusyError(sendError) && enqueueLocalMessage(request, attachments)) {
+				return;
+			}
 
 			const recovered = recoverComposerAfterFailedSend(sendSnapshot);
 			setValue(recovered.value);
@@ -900,6 +1264,21 @@ export function ChatScreen() {
 		() => buildChatTurns(orderedMessages, turnRuntime),
 		[orderedMessages, turnRuntime],
 	);
+	// Existing automations power the "/" slash menu's mention list (edit one).
+	const automationsQuery = useApiQuery(
+		queryKeys.automations,
+		useCallback((token: string) => listAutomations(token), []),
+	);
+	const slashAutomations = useMemo<SlashAutomation[]>(
+		() =>
+			(automationsQuery.data ?? []).map((item) => ({
+				description: item.automation.description,
+				id: item.automation.id,
+				name: item.automation.name,
+			})),
+		[automationsQuery.data],
+	);
+
 	// Everything this chat produced — email drafts, documents, and the recording
 	// transcript — for the header artifacts sheet.
 	const sessionArtifacts = useMemo(
@@ -920,10 +1299,20 @@ export function ChatScreen() {
 			setActiveArtifactId(entry.id);
 		} else if (entry.kind === "document") {
 			setActiveDocumentId(entry.id);
+		} else if (entry.kind === "automation") {
+			setActiveAutomationId(entry.id);
 		} else {
 			setActiveCaptureId(entry.id);
 		}
 	}
+	// Stable callback for present_options buttons → send the chosen label as the
+	// next user message. A ref keeps the latest `send` without breaking memoized turns.
+	const sendRef = useRef(send);
+	sendRef.current = send;
+	const handleSelectOption = useCallback((label: string) => {
+		void sendRef.current(label);
+	}, []);
+
 	const turnIds = useMemo(() => new Set(chatTurns.map((turn) => turn.id)), [chatTurns]);
 	const showTrailingActivity = streaming && (!activeTurnId || !turnIds.has(activeTurnId));
 	const activeRuntime = activeTurnId ? turnRuntime[activeTurnId] : undefined;
@@ -986,7 +1375,7 @@ export function ChatScreen() {
 						<View style={styles.welcomeBody}>
 							<Text style={styles.greeting}>Hi {firstName}</Text>
 							<Text style={styles.welcomeHint}>Ask anything, or tell Unison what you need</Text>
-							{error ? <Text style={styles.error}>{error}</Text> : null}
+							{visibleError ? <Text style={styles.error}>{visibleError}</Text> : null}
 						</View>
 						<View style={styles.suggestions}>
 							<SuggestionChips onSelect={setValue} suggestions={SUGGESTIONS} />
@@ -1003,6 +1392,7 @@ export function ChatScreen() {
 								key={turn.id}
 								onOpenArtifact={setActiveArtifactId}
 								onOpenCapture={setActiveCaptureId}
+								onSelectOption={handleSelectOption}
 								turn={turn}
 							/>
 						))}
@@ -1027,26 +1417,34 @@ export function ChatScreen() {
 										approval={approval}
 										key={approval.id}
 										onDecide={(decision) => decideSessionApproval(approval.id, decision)}
-										onOpenSession={() => undefined}
 									/>
 								))}
 							</View>
 						) : null}
-						{error ? <Text style={styles.error}>{error}</Text> : null}
+						{visibleError ? <Text style={styles.error}>{visibleError}</Text> : null}
 					</ScrollView>
 				)}
 				<View style={styles.composer}>
 					<AttachmentStrip attachments={attachments} onRemove={removeAttachment} />
+					<QueuedMessageTray
+						lockedId={queueSendingId}
+						messages={queuedMessages}
+						onEdit={editQueuedMessage}
+						onRemove={removeQueuedMessage}
+					/>
 					<Composer
 						attachments={attachments}
 						autoFocus={draftMode}
+						automations={slashAutomations}
 						busy={visibleGenerationActive}
 						dictating={dictation.dictating}
 						onAddAttachments={thread ? addAttachments : undefined}
 						onChangeText={setValue}
 						onMic={dictation.toggle}
+						onPermissionModeChange={changePermissionMode}
 						onSend={() => send()}
 						onStop={stop}
+						permissionMode={permissionMode}
 						showModel={false}
 						value={value}
 					/>
@@ -1073,8 +1471,95 @@ export function ChatScreen() {
 				onClose={() => setActiveDocumentId(null)}
 				visible={activeDocumentId !== null}
 			/>
+			<AutomationModuleSheet
+				automationId={activeAutomationId}
+				onClose={() => setActiveAutomationId(null)}
+				visible={activeAutomationId !== null}
+			/>
 		</SafeAreaView>
 	);
+}
+
+function QueuedMessageTray({
+	lockedId,
+	messages,
+	onEdit,
+	onRemove,
+}: {
+	lockedId?: string | null;
+	messages: QueuedLocalMessage[];
+	onEdit: (message: QueuedLocalMessage) => void;
+	onRemove: (id: string) => void;
+}) {
+	if (messages.length === 0) {
+		return null;
+	}
+
+	return (
+		<View style={styles.queueTray}>
+			{messages.map((message) => {
+				const isLocked = lockedId === message.id;
+
+				return (
+					<View
+						key={message.id}
+						style={[styles.queuedMessage, message.error ? styles.queuedMessageError : null]}
+					>
+						<View style={styles.queuedMessageText}>
+							<Text numberOfLines={3} style={styles.queuedMessageLabel}>
+								{queuedMessageLabel(message.request)}
+							</Text>
+							{message.error ? (
+								<Text numberOfLines={1} style={styles.queuedMessageStatusError}>
+									{message.error}
+								</Text>
+							) : null}
+						</View>
+						<View style={styles.queuedMessageActions}>
+							<IconButton
+								accessibilityLabel="Edit queued message"
+								background={colors.primarySoft}
+								color={colors.inkMuted}
+								diameter={28}
+								disabled={isLocked}
+								name="pencil"
+								onPress={() => onEdit(message)}
+								size={14}
+							/>
+							<IconButton
+								accessibilityLabel="Remove queued message"
+								background={colors.primarySoft}
+								color={colors.inkMuted}
+								diameter={28}
+								disabled={isLocked}
+								name="close"
+								onPress={() => onRemove(message.id)}
+								size={15}
+							/>
+						</View>
+					</View>
+				);
+			})}
+		</View>
+	);
+}
+
+function queuedMessageLabel(request: ThreadMessageCreateRequest): string {
+	const content = request.content.trim();
+
+	if (content) {
+		return content;
+	}
+
+	if (request.attachments.length === 1) {
+		return "Image attachment";
+	}
+
+	return `${request.attachments.length} image attachments`;
+}
+
+function isThreadBusyError(error: unknown): boolean {
+	return error instanceof MobileApiError && error.code === "thread_busy";
 }
 
 const styles = StyleSheet.create({
@@ -1136,6 +1621,48 @@ const styles = StyleSheet.create({
 	recordingChipRow: {
 		alignSelf: "flex-end",
 		maxWidth: "82%",
+	},
+	queueTray: {
+		alignItems: "flex-end",
+		gap: spacing.xs,
+	},
+	queuedMessage: {
+		alignItems: "flex-start",
+		backgroundColor: colors.surfaceMuted,
+		borderColor: colors.border,
+		borderRadius: radii.md,
+		borderWidth: 1,
+		flexDirection: "row",
+		gap: spacing.xs,
+		maxWidth: "92%",
+		paddingHorizontal: spacing.sm,
+		paddingVertical: spacing.xs,
+	},
+	queuedMessageActions: {
+		flexDirection: "row",
+		gap: 2,
+	},
+	queuedMessageError: {
+		borderColor: colors.danger,
+	},
+	queuedMessageLabel: {
+		...type.small,
+		color: colors.inkMuted,
+		textAlign: "right",
+	},
+	queuedMessageStatus: {
+		...type.extrasmall,
+		color: colors.inkSubtle,
+		textAlign: "right",
+	},
+	queuedMessageStatusError: {
+		...type.extrasmall,
+		color: colors.danger,
+		textAlign: "right",
+	},
+	queuedMessageText: {
+		flexShrink: 1,
+		minWidth: 0,
 	},
 	safe: {
 		backgroundColor: colors.background,

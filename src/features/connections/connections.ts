@@ -1,10 +1,4 @@
-export type ConnectionProvider =
-	| "github"
-	| "google"
-	| "granola"
-	| "linear"
-	| "slack"
-	| "telegram";
+export type ConnectionProvider = "github" | "google" | "granola" | "linear" | "slack" | "telegram";
 
 export const connectionProviders: Array<{
 	description: string;

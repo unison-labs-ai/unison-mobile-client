@@ -1,5 +1,7 @@
 import { emitSseBlocks, flushSseBuffer } from "@unison/client-core";
 import {
+	type AgentAccountPolicyResponse,
+	type AgentAccountPolicyUpdateRequest,
 	type AgentToolApproval,
 	type AgentToolApprovalDecisionRequest,
 	type AgentToolApprovalStatus,
@@ -29,6 +31,7 @@ import {
 	type AutomationWebhookActionResponse,
 	type AutomationWebhookUpdateRequest,
 	type AutomationWithRelations,
+	agentAccountPolicyResponseSchema,
 	agentToolApprovalActionResponseSchema,
 	agentToolApprovalListResponseSchema,
 	agentToolPermissionActionResponseSchema,
@@ -91,6 +94,7 @@ import {
 	notificationDetailResponseSchema,
 	notificationListResponseSchema,
 	notificationPreferenceListResponseSchema,
+	notificationPreferenceSchema,
 	type PrivacySettings,
 	type PrivacySettingsUpdateRequest,
 	privacySettingsSchema,
@@ -123,6 +127,7 @@ import {
 	type ThreadMessageListResponse,
 	type ThreadMessageSendResponse,
 	type ThreadMessageStreamEvent,
+	type ThreadPermissionModeUpdateRequest,
 	type ToolCatalogResponse,
 	type TranscriptionRealtimeTokenResponse,
 	threadDetailResponseSchema,
@@ -518,6 +523,23 @@ export async function updatePrivacySettings(
 	});
 }
 
+export async function getAgentAccountPolicy(token: string): Promise<AgentAccountPolicyResponse> {
+	return requestJson("/v1/agent/account-policy", agentAccountPolicyResponseSchema, {
+		token,
+	});
+}
+
+export async function updateAgentAccountPolicy(
+	token: string,
+	request: AgentAccountPolicyUpdateRequest,
+): Promise<AgentAccountPolicyResponse> {
+	return requestJson("/v1/agent/account-policy", agentAccountPolicyResponseSchema, {
+		body: request,
+		method: "PATCH",
+		token,
+	});
+}
+
 export async function listThreads(token: string): Promise<ThreadListResponse> {
 	return requestJson("/v1/threads", threadListResponseSchema, {
 		token,
@@ -531,6 +553,18 @@ export async function createThread(
 	return requestJson("/v1/threads", threadDetailResponseSchema, {
 		body: request,
 		method: "POST",
+		token,
+	});
+}
+
+export async function updateThreadPermissionMode(
+	token: string,
+	threadId: string,
+	request: ThreadPermissionModeUpdateRequest,
+): Promise<ThreadDetailResponse> {
+	return requestJson(`/v1/threads/${threadId}/permission-mode`, threadDetailResponseSchema, {
+		body: request,
+		method: "PATCH",
 		token,
 	});
 }
@@ -1205,18 +1239,12 @@ export async function listNotificationPreferences(
 export async function updateNotificationPreference(input: {
 	request: NotificationPreferenceUpdateRequest;
 	token: string;
-}): Promise<NotificationPreference[]> {
-	const response = await requestJson(
-		"/v1/notification-preferences",
-		notificationPreferenceListResponseSchema,
-		{
-			body: input.request,
-			method: "PATCH",
-			token: input.token,
-		},
-	);
-
-	return response.preferences;
+}): Promise<NotificationPreference> {
+	return requestJson("/v1/notification-preferences", notificationPreferenceSchema, {
+		body: input.request,
+		method: "PATCH",
+		token: input.token,
+	});
 }
 
 export async function listNotifications(token: string): Promise<NotificationIntent[]> {

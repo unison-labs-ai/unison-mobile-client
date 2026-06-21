@@ -7,7 +7,7 @@ import type { ToolPart } from "../parts";
 // panel does), so the artifacts sheet lists exactly what's in this chat. Each
 // entry opens its own viewer (email sheet / document sheet / transcript drawer).
 
-export type SessionArtifactKind = "document" | "email" | "transcript";
+export type SessionArtifactKind = "automation" | "document" | "email" | "transcript";
 
 export interface SessionArtifactEntry {
 	/** artifactId | documentId | captureId — the id its viewer opens by. */
@@ -18,6 +18,7 @@ export interface SessionArtifactEntry {
 
 const EMAIL_TOOLS = new Set(["email.draft.create", "email.draft.update"]);
 const DOCUMENT_TOOLS = new Set(["document.create", "document.edit", "document.update"]);
+const AUTOMATION_TOOLS = new Set(["automation.create", "automation.update"]);
 
 function asRecord(value: unknown): Record<string, unknown> {
 	return value && typeof value === "object" && !Array.isArray(value)
@@ -61,6 +62,20 @@ function documentTitle(tool: ToolPart): string {
 	return str(output, "title") ?? str(input, "title") ?? "Untitled document";
 }
 
+function automationArtifactId(tool: ToolPart): string | null {
+	const input = asRecord(tool.input);
+	const output = asRecord(tool.output);
+	return str(asRecord(output.automation), "id") ?? str(input, "automationId");
+}
+
+function automationTitle(tool: ToolPart): string {
+	const input = asRecord(tool.input);
+	const output = asRecord(tool.output);
+	return (
+		str(asRecord(output.automation), "name") ?? str(asRecord(input.fields), "name") ?? "Automation"
+	);
+}
+
 export function sessionArtifactsFromTurns(
 	turns: ChatTurn[],
 	capture: { id: string; title: string } | null,
@@ -92,6 +107,11 @@ export function sessionArtifactsFromTurns(
 				const id = documentId(tool);
 				if (id) {
 					upsert({ id, kind: "document", title: documentTitle(tool) });
+				}
+			} else if (AUTOMATION_TOOLS.has(tool.tool)) {
+				const id = automationArtifactId(tool);
+				if (id) {
+					upsert({ id, kind: "automation", title: automationTitle(tool) });
 				}
 			}
 		}

@@ -210,6 +210,34 @@ describe("chat turns", () => {
 		expect(turns[0]?.parts).toEqual([{ id: "assistant-1", kind: "text", text: "Hello there" }]);
 		expect(turns[0]?.activity).toEqual({ streaming: false, summary: null });
 	});
+
+	test("rebuilds approval-gated tool completions as pending from durable history", () => {
+		const run = "11111111-1111-4111-8111-111111111111";
+		const runtime = buildRuntimeFromHistory([
+			{
+				type: "tool.started",
+				sessionId: run,
+				turnId: "turn-approval",
+				toolCallId: "call-approval",
+				toolName: "reminder.create",
+				index: 0,
+			},
+			{
+				type: "tool.completed",
+				sessionId: run,
+				turnId: "turn-approval",
+				toolCallId: "call-approval",
+				toolName: "reminder.create",
+				status: "failed",
+				output: { code: "needs_approval" },
+				index: 1,
+			},
+		]);
+		const tool = runtime["turn-approval"]?.parts[0];
+
+		expect(tool?.kind).toBe("tool");
+		expect(tool?.kind === "tool" && tool.tool.status).toBe("pending");
+	});
 });
 
 describe("trigger reference messages", () => {

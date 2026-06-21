@@ -74,4 +74,16 @@ describe("session route regression guards", () => {
 		expect(chat).toContain('event.type === "message.text.completed"');
 		expect(chat).toContain("busy={visibleGenerationActive}");
 	});
+
+	test("queued ghosts stay muted and do not show a sending status", () => {
+		const chat = readNeighbor("./chat-screen.tsx");
+
+		expect(chat).toContain("queuedMessages");
+		expect(chat).toContain("queueSendingRef");
+		expect(chat).toContain("isQueuedMessageLocked");
+		expect(chat).not.toContain("queueFlushTokenRef");
+		expect(chat).not.toContain("retryScheduled");
+		expect(chat).not.toContain("waitingForQueuedLiveTurnRef");
+		expect(chat).not.toContain("Sending...");
+	});
 });

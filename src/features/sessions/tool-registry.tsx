@@ -84,11 +84,22 @@ function Field({ label, lines, value }: { label: string; lines?: number; value: 
 
 function StatusBadge({ tool }: { tool: ToolPart }) {
 	const failed = tool.status === "error";
+	const pending = tool.status === "pending";
 
 	return (
-		<View style={[styles.badge, failed ? styles.badgeError : styles.badgeOk]}>
-			<Text style={[styles.badgeText, failed ? styles.badgeTextError : styles.badgeTextOk]}>
-				{failed ? "Failed" : "Completed"}
+		<View
+			style={[
+				styles.badge,
+				failed ? styles.badgeError : pending ? styles.badgePending : styles.badgeOk,
+			]}
+		>
+			<Text
+				style={[
+					styles.badgeText,
+					failed ? styles.badgeTextError : pending ? styles.badgeTextPending : styles.badgeTextOk,
+				]}
+			>
+				{failed ? "Failed" : pending ? "Pending approval" : "Completed"}
 			</Text>
 		</View>
 	);
@@ -417,6 +428,10 @@ export function toolPresentation(name: string): ToolPresentation {
 // The trailing status/count on the collapsed row. Undefined → just a chevron
 // (Town.com keeps simple completed reads clean).
 export function summarizeToolResult(tool: ToolPart): string | undefined {
+	if (tool.status === "pending") {
+		return "Pending approval";
+	}
+
 	if (tool.status === "error") {
 		return "Failed";
 	}
@@ -494,6 +509,9 @@ const styles = StyleSheet.create({
 	badgeOk: {
 		backgroundColor: colors.positiveSoft,
 	},
+	badgePending: {
+		backgroundColor: colors.warningSoft,
+	},
 	badgeRow: {
 		flexDirection: "row",
 	},
@@ -506,6 +524,9 @@ const styles = StyleSheet.create({
 	},
 	badgeTextOk: {
 		color: colors.positive,
+	},
+	badgeTextPending: {
+		color: colors.warning,
 	},
 	body: {
 		gap: spacing.sm,

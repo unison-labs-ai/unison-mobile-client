@@ -1,4 +1,8 @@
-import type { AgentToolApproval, HomeSection } from "@unison/contracts";
+import type {
+	AgentToolApproval,
+	AgentToolApprovalDecisionRequest,
+	HomeSection,
+} from "@unison/contracts";
 import { router } from "expo-router";
 import { useCallback, useEffect } from "react";
 import {
@@ -171,7 +175,7 @@ export function HomeScreen() {
 		(notifications?.items.length ?? 0) === 0;
 	const error = openError ?? loadError ?? approvals.error;
 
-	const decide = async (approvalId: string, decision: "approve" | "reject") => {
+	const decide = async (approvalId: string, request: AgentToolApprovalDecisionRequest) => {
 		if (!session) {
 			return;
 		}
@@ -186,7 +190,7 @@ export function HomeScreen() {
 		try {
 			await decideApproval({
 				approvalId,
-				request: { decision },
+				request,
 				token: session.access_token,
 			});
 			void queryClient.invalidateQueries({ queryKey: queryKeys.home });

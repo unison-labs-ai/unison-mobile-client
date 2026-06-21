@@ -1,7 +1,6 @@
 import type {
 	AgentToolPermission,
 	AgentToolPermissionDecision,
-	AgentToolSideEffectClass,
 	ToolCatalogEntryWithAvailability,
 } from "@unison/contracts";
 import { useCallback, useState } from "react";
@@ -25,36 +24,40 @@ const DECISIONS: readonly { label: string; value: AgentToolPermissionDecision }[
 	{ label: "Block", value: "always_reject" },
 ];
 
-// Hard floors (the agent-permissions security model): outbound sends and
-// destructive actions can never be auto-allowed — a human approves every
-// execution. Rendered as locked rows, not hidden ones.
-const FLOOR_CLASSES = new Set<AgentToolSideEffectClass>(["destructive", "external_send"]);
-
-const CLASS_ORDER: AgentToolSideEffectClass[] = [
-	"read",
-	"internal_write",
-	"external_draft",
-	"external_write",
-	"external_send",
-	"destructive",
-];
-
-const CLASS_LABELS: Record<AgentToolSideEffectClass, string> = {
-	destructive: "Destructive",
-	external_draft: "Drafts",
-	external_send: "Outbound sends",
-	external_write: "External writes",
-	internal_write: "Internal writes",
-	read: "Read only",
+const TOOLSET_LABELS: Record<string, string> = {
+	artifact: "Artifacts",
+	brain: "Brain",
+	calendar: "Calendar",
+	capture: "Captures",
+	docs: "Docs",
+	drive: "Drive",
+	email: "Email drafts",
+	gmail: "Gmail",
+	memory: "Memory",
+	notification: "Notifications",
+	people: "People",
+	reminder: "Reminders",
+	sandbox: "Code",
+	scheduled_session: "Scheduling",
+	sheets: "Sheets",
+	web: "Web",
 };
 
 function toolLocked(tool: ToolCatalogEntryWithAvailability): boolean {
-	return tool.policyMode === "fixed" || FLOOR_CLASSES.has(tool.sideEffectClass);
+	return tool.policyMode === "fixed";
 }
 
-// Default tool autonomy, grouped by side-effect class (web settings §10
-// parity). Per-tool: always allow ⇄ ask for approval ⇄ block, with hard
-// floors shown disabled.
+function toolsetLabel(tool: ToolCatalogEntryWithAvailability): string {
+	return (
+		tool.displayGroup ??
+		TOOLSET_LABELS[tool.toolsetId] ??
+		tool.toolsetId.charAt(0).toUpperCase() + tool.toolsetId.slice(1).replaceAll("_", " ")
+	);
+}
+
+// Default tool autonomy, grouped by toolset/integration (web settings parity).
+// Per-tool: always allow ⇄ ask for approval ⇄ block. Fixed tools lock the
+// control; outbound-delivery tools can hide or reject blanket always-allow.
 export function PermissionsScreen() {
 	const { session } = useAuth();
 	const [error, setError] = useState<string | null>(null);
@@ -80,10 +83,19 @@ export function PermissionsScreen() {
 	const visibleTools = (tools.data?.tools ?? []).filter(
 		(tool) => tool.visibility !== "hidden" && tool.availability !== "disabled",
 	);
-	const groups = CLASS_ORDER.map((sideEffectClass) => ({
-		sideEffectClass,
-		tools: visibleTools.filter((tool) => tool.sideEffectClass === sideEffectClass),
-	})).filter((group) => group.tools.length > 0);
+	const toolsByToolset = new Map<string, ToolCatalogEntryWithAvailability[]>();
+	for (const tool of visibleTools) {
+		const existing = toolsByToolset.get(tool.toolsetId) ?? [];
+		existing.push(tool);
+		toolsByToolset.set(tool.toolsetId, existing);
+	}
+	const groups = [...toolsByToolset.entries()]
+		.map(([toolsetId, groupTools]) => ({
+			label: toolsetLabel(groupTools[0]),
+			toolsetId,
+			tools: groupTools.sort((a, b) => a.title.localeCompare(b.title)),
+		}))
+		.sort((a, b) => a.label.localeCompare(b.label));
 
 	async function decide(
 		tool: ToolCatalogEntryWithAvailability,
@@ -136,18 +148,11 @@ export function PermissionsScreen() {
 					</View>
 				) : (
 					groups.map((group) => (
-						<Section
-							description={
-								FLOOR_CLASSES.has(group.sideEffectClass)
-									? "Always needs your approval — this floor can’t be lifted."
-									: undefined
-							}
-							key={group.sideEffectClass}
-							title={CLASS_LABELS[group.sideEffectClass]}
-						>
+						<Section key={group.toolsetId} title={group.label}>
 							<View style={styles.group}>
 								{group.tools.map((tool) => {
 									const locked = toolLocked(tool);
+									const blocksAlwaysAllow = !tool.canAlwaysAllow || tool.policyMode === "required";
 									const current =
 										overrides[tool.name] ??
 										permissionByTool.get(tool.name)?.permission ??
@@ -165,15 +170,21 @@ export function PermissionsScreen() {
 											</View>
 											<View style={styles.toolControl}>
 												{locked ? (
-													<Text style={styles.lockedLabel}>Ask · locked</Text>
+													<Text style={styles.lockedLabel}>Fixed tool</Text>
 												) : (
 													<SegmentedControl
 														disabled={savingTool === tool.name}
+														isOptionDisabled={(decision) =>
+															blocksAlwaysAllow && decision === "always_allow"
+														}
 														onChange={(decision) => void decide(tool, decision)}
 														options={DECISIONS}
 														value={current}
 													/>
 												)}
+												{!locked && blocksAlwaysAllow ? (
+													<Text style={styles.lockedLabel}>Always allow unavailable</Text>
+												) : null}
 											</View>
 										</View>
 									);
