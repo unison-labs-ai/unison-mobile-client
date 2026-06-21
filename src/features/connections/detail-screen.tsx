@@ -1,7 +1,7 @@
 import type { Connection } from "@unison/contracts";
 import * as WebBrowser from "expo-web-browser";
 import { useCallback, useState } from "react";
-import { ActivityIndicator, ScrollView, StyleSheet, Text, View } from "react-native";
+import { ActivityIndicator, Linking, ScrollView, StyleSheet, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 
 import { connectProvider, disconnectProvider, listConnections } from "../../lib/api";
@@ -121,7 +121,14 @@ export function ConnectionDetailScreen({ provider }: { provider: ConnectionProvi
 			setMessage(response.message);
 
 			if (response.connectUrl) {
-				await WebBrowser.openBrowserAsync(response.connectUrl);
+				if (provider === "telegram") {
+					// Telegram links via a t.me deep link — open the Telegram app
+					// directly (universal link). Linking completes inside Telegram via
+					// the /start handshake; a refresh then reflects the connection.
+					await Linking.openURL(response.connectUrl);
+				} else {
+					await WebBrowser.openBrowserAsync(response.connectUrl);
+				}
 				await connectionsQuery.refresh();
 			}
 		} catch (connectError) {
