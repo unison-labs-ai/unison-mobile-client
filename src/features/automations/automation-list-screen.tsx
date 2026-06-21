@@ -1,3 +1,4 @@
+import { mergeAutomationCatalog } from "@unison/client-core";
 import type { AutomationTemplate, AutomationWithRelations } from "@unison/contracts";
 import { router } from "expo-router";
 import { useCallback, useState } from "react";
@@ -22,7 +23,12 @@ import { colors, opacity, radii, spacing } from "../../ui/theme";
 import { Toggle } from "../../ui/toggle";
 import { fontFamily, type } from "../../ui/typography";
 import { useAuth } from "../auth/auth-context";
-import { listAutomations, listAutomationTemplates, updateAutomation } from "./api";
+import {
+	createAutomation,
+	listAutomations,
+	listAutomationTemplates,
+	updateAutomation,
+} from "./api";
 import { automationModeLabel, triggerTypeLabel } from "./types";
 
 function automationSubtitle(item: AutomationWithRelations): string {
@@ -30,12 +36,6 @@ function automationSubtitle(item: AutomationWithRelations): string {
 	const triggerLabel = trigger ? triggerTypeLabel(trigger.triggerType) : "Manual";
 
 	return `${triggerLabel} · ${automationModeLabel(item.automation.mode)} · ${item.runStats.runCount24h} run(s) in 24h`;
-}
-
-// Seeds for the conversational create flow (decisions.md MD-6): adopting a
-// template is a conversation, not a form — the agent does the setup.
-function templateSeed(template: AutomationTemplate): string {
-	return `Set up the "${template.name}" automation for me. ${template.description}`;
 }
 
 // One automation row: tap navigates to the detail; the trailing toggle
@@ -70,9 +70,39 @@ function AutomationRow({
 	);
 }
 
-// The Automations surface (screens.md §4): monitor + remote control. Creation
-// and structural editing are conversational — the composer seeds below — or on
-// web; there is no form builder and no JSON import here.
+// A pre-built default the user hasn't enabled yet. Flipping the toggle
+// materializes a real automation from the template (instant API call).
+function DefaultRow({
+	template,
+	onEnable,
+	enabling,
+}: {
+	template: AutomationTemplate;
+	onEnable(): void;
+	enabling: boolean;
+}) {
+	return (
+		<View style={styles.row}>
+			<View style={styles.rowText}>
+				<View style={styles.defaultTitleRow}>
+					<Text numberOfLines={1} style={styles.rowTitle}>
+						{template.name}
+					</Text>
+					<Text style={styles.defaultTag}>Default</Text>
+				</View>
+				<Text numberOfLines={2} style={styles.rowSubtitle}>
+					{template.description}
+				</Text>
+			</View>
+			<Toggle checked={false} disabled={enabling} onCheckedChange={() => onEnable()} />
+		</View>
+	);
+}
+
+// The Automations surface (screens.md §4): monitor + remote control. The list
+// merges your real automations with the pre-built default automations you
+// haven't enabled yet — flip a default's toggle to enable it instantly.
+// Creation and structural editing of custom automations stay conversational.
 export function AutomationListScreen() {
 	const { session } = useAuth();
 	const automationsQuery = useApiQuery(
@@ -84,11 +114,17 @@ export function AutomationListScreen() {
 		useCallback((token: string) => listAutomationTemplates(token), []),
 	);
 	const [togglingId, setTogglingId] = useState<string | null>(null);
+	const [enablingKey, setEnablingKey] = useState<string | null>(null);
 	const [actionError, setActionError] = useState<string | null>(null);
 
 	const automations = automationsQuery.data ?? [];
 	const templates = templatesQuery.data ?? [];
-	const loading = automationsQuery.loading || templatesQuery.loading;
+	const catalog = mergeAutomationCatalog(automations, templates);
+	// Show the spinner only on first load — keep the list visible during a
+	// background refetch (main's perf tweak, applied to the merged list).
+	const loading =
+		(automationsQuery.loading && automationsQuery.data === null) ||
+		(templatesQuery.loading && templatesQuery.data === null);
 	const error = actionError ?? automationsQuery.error ?? templatesQuery.error;
 
 	async function toggle(item: AutomationWithRelations, enabled: boolean) {
@@ -128,14 +164,28 @@ export function AutomationListScreen() {
 		}
 	}
 
-	const installedTemplateKeys = new Set(
-		automations
-			.map((item) => item.automation.templateKey)
-			.filter((key): key is string => Boolean(key)),
-	);
-	const availableTemplates = templates.filter(
-		(template) => template.available && !installedTemplateKeys.has(template.key),
-	);
+	// Materialize a default template into a real, enabled automation.
+	async function enableDefault(template: AutomationTemplate) {
+		if (!session || enablingKey) {
+			return;
+		}
+
+		setEnablingKey(template.key);
+		setActionError(null);
+
+		try {
+			await createAutomation(session.access_token, {
+				enabled: true,
+				kind: "template",
+				templateKey: template.key,
+			});
+			await queryClient.invalidateQueries({ queryKey: queryKeys.automations });
+		} catch (enableError) {
+			setActionError(enableError instanceof Error ? enableError.message : String(enableError));
+		} finally {
+			setEnablingKey(null);
+		}
+	}
 
 	return (
 		<SafeAreaView edges={[]} style={styles.safe}>
@@ -160,72 +210,46 @@ export function AutomationListScreen() {
 						<ActivityIndicator color={colors.inkSubtle} size="small" />
 					</View>
 				) : (
-					<>
-						<Section title="Yours">
-							{automations.length === 0 ? (
-								<EmptyState
-									body="An automation is a saved way to start a session — a trigger, a system prompt, and the tools the agent may use. Ask Unison to build one."
-									title="No automations yet"
-								/>
-							) : (
-								<RowGroup>
-									{automations.map((item) => (
+					<Section title="Your automations">
+						{catalog.length === 0 ? (
+							<EmptyState
+								body="An automation is a saved way to start a session — a trigger, a system prompt, and the tools the agent may use. Ask Unison to build one."
+								title="No automations yet"
+							/>
+						) : (
+							<RowGroup>
+								{catalog.map((entry) =>
+									entry.kind === "real" ? (
 										<AutomationRow
-											item={item}
-											key={item.automation.id}
-											onToggle={(enabled) => void toggle(item, enabled)}
-											toggling={togglingId === item.automation.id}
+											item={entry.automation}
+											key={entry.automation.automation.id}
+											onToggle={(enabled) => void toggle(entry.automation, enabled)}
+											toggling={togglingId === entry.automation.automation.id}
 										/>
-									))}
-								</RowGroup>
-							)}
-							<Pressable
-								accessibilityRole="button"
-								onPress={() =>
-									router.push({
-										params: { seed: "Create an automation that ", sessionId: "new" },
-										pathname: "/sessions/[sessionId]",
-									})
-								}
-								style={({ pressed }) => [styles.newButton, pressed ? styles.pressed : null]}
-							>
-								<Text style={styles.newButtonText}>New automation — ask Unison to build it</Text>
-							</Pressable>
-						</Section>
-
-						{availableTemplates.length > 0 ? (
-							<Section
-								description="Each template seeds a conversation; the agent sets it up with you."
-								title="Start from a template"
-							>
-								<RowGroup>
-									{availableTemplates.map((template) => (
-										<Pressable
-											accessibilityRole="button"
-											key={template.key}
-											onPress={() =>
-												router.push({
-													params: { seed: templateSeed(template), sessionId: "new" },
-													pathname: "/sessions/[sessionId]",
-												})
-											}
-											style={({ pressed }) => [styles.row, pressed ? styles.rowPressed : null]}
-										>
-											<View style={styles.rowText}>
-												<Text numberOfLines={1} style={styles.rowTitle}>
-													{template.name}
-												</Text>
-												<Text numberOfLines={2} style={styles.rowSubtitle}>
-													{template.description}
-												</Text>
-											</View>
-											<Text style={styles.templateAction}>Set up</Text>
-										</Pressable>
-									))}
-								</RowGroup>
-							</Section>
-						) : null}
-					</>
+									) : (
+										<DefaultRow
+											enabling={enablingKey === entry.template.key}
+											key={`template:${entry.template.key}`}
+											onEnable={() => void enableDefault(entry.template)}
+											template={entry.template}
+										/>
+									),
+								)}
+							</RowGroup>
+						)}
+						<Pressable
+							accessibilityRole="button"
+							onPress={() =>
+								router.push({
+									params: { seed: "Create an automation that ", sessionId: "new" },
+									pathname: "/sessions/[sessionId]",
+								})
+							}
+							style={({ pressed }) => [styles.newButton, pressed ? styles.pressed : null]}
+						>
+							<Text style={styles.newButtonText}>New automation — ask Unison to build it</Text>
+						</Pressable>
+					</Section>
 				)}
 			</ScrollView>
 		</SafeAreaView>
@@ -239,6 +263,20 @@ const styles = StyleSheet.create({
 		paddingBottom: BOTTOM_BAR_CLEARANCE,
 		paddingTop: spacing.sm,
 	},
+	defaultTag: {
+		...type.extrasmall,
+		backgroundColor: colors.primarySoft,
+		borderRadius: radii.sm,
+		color: colors.inkSubtle,
+		overflow: "hidden",
+		paddingHorizontal: 6,
+		paddingVertical: 1,
+	},
+	defaultTitleRow: {
+		alignItems: "center",
+		flexDirection: "row",
+		gap: spacing.xs,
+	},
 	loading: {
 		alignItems: "center",
 		paddingVertical: spacing.xl,
@@ -249,6 +287,7 @@ const styles = StyleSheet.create({
 		borderRadius: radii.md,
 		justifyContent: "center",
 		minHeight: 44,
+		marginTop: spacing.sm,
 		paddingHorizontal: spacing.md,
 	},
 	newButtonText: {
@@ -286,9 +325,5 @@ const styles = StyleSheet.create({
 	safe: {
 		backgroundColor: colors.background,
 		flex: 1,
-	},
-	templateAction: {
-		...type.extrasmall,
-		color: colors.inkSubtle,
 	},
 });

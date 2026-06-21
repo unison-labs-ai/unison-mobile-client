@@ -19,6 +19,7 @@ type InlineSpan = {
 	code?: boolean;
 	href?: string;
 	italic?: boolean;
+	math?: boolean;
 	text: string;
 };
 
@@ -27,6 +28,7 @@ const INLINE_PATTERNS: { make: (match: RegExpMatchArray) => InlineSpan; re: RegE
 	{ make: (m) => ({ bold: true, text: m[1] }), re: /^\*\*([^*]+)\*\*/ },
 	{ make: (m) => ({ bold: true, text: m[1] }), re: /^__([^_]+)__/ },
 	{ make: (m) => ({ code: true, text: m[1] }), re: /^`([^`]+)`/ },
+	{ make: (m) => ({ math: true, text: m[1] }), re: /^\$(?!\$)(\S(?:[^$\n]*?\S)?)\$(?!\$)/ },
 	{ make: (m) => ({ italic: true, text: m[1] }), re: /^\*([^*\n]+)\*/ },
 	{ make: (m) => ({ italic: true, text: m[1] }), re: /^_([^_\n]+)_/ },
 ];
@@ -39,7 +41,7 @@ function parseInline(input: string): InlineSpan[] {
 	while (index < input.length) {
 		const char = input[index];
 
-		if (char === "*" || char === "_" || char === "`" || char === "[") {
+		if (char === "*" || char === "_" || char === "`" || char === "[" || char === "$") {
 			const rest = input.slice(index);
 			let matched = false;
 
@@ -87,6 +89,7 @@ function InlineText({ spans, style }: { spans: InlineSpan[]; style?: object }) {
 					span.bold ? styles.bold : null,
 					span.italic ? styles.italic : null,
 					span.code ? styles.code : null,
+					span.math ? styles.math : null,
 					span.href ? styles.link : null,
 				];
 				const key = `${spanIndex}:${span.text}`;
@@ -323,6 +326,11 @@ const styles = StyleSheet.create({
 	link: {
 		color: colors.skyForeground,
 		textDecorationLine: "underline",
+	},
+	math: {
+		color: colors.ink,
+		fontFamily: monoFamily,
+		fontSize: 15,
 	},
 	list: {
 		gap: spacing.xs,

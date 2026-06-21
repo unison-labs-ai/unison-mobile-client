@@ -63,6 +63,22 @@ export type ChatTurn = {
 
 const IDLE_ACTIVITY: TurnActivity = { streaming: false, summary: null };
 
+function stringField(source: Record<string, unknown> | undefined, key: string): string | undefined {
+	const value = source?.[key];
+	return typeof value === "string" && value.trim().length > 0 ? value.trim() : undefined;
+}
+
+function toolCompletionStatus(
+	status: "completed" | "failed",
+	output: Record<string, unknown> | undefined,
+): "completed" | "error" | "pending" {
+	if (status === "completed") {
+		return "completed";
+	}
+
+	return stringField(output, "code") === "needs_approval" ? "pending" : "error";
+}
+
 // Historical / never-streamed turns have no live runtime: fall back to one text
 // part per assistant message (tool cards for past turns are a later phase — D3).
 function partsFromMessages(messages: ThreadMessage[]): AssistantPart[] {
@@ -230,7 +246,7 @@ export function buildRuntimeFromHistory(
 					kind: "tool-completed",
 					output: event.output,
 					outputTruncated: event.outputTruncated,
-					status: event.status === "failed" ? "error" : "completed",
+					status: toolCompletionStatus(event.status, event.output),
 					tool: event.toolName,
 				});
 				break;

@@ -12,12 +12,14 @@ import type { SessionArtifactEntry, SessionArtifactKind } from "./session-artifa
 // row opens that artifact's own drawer.
 
 const KIND_ICON: Record<SessionArtifactKind, IconName> = {
+	automation: "zap",
 	document: "note",
 	email: "mail",
 	transcript: "mic",
 };
 
 const KIND_LABEL: Record<SessionArtifactKind, string> = {
+	automation: "Automation",
 	document: "Document",
 	email: "Email draft",
 	transcript: "Transcript",

@@ -25,11 +25,13 @@ type Segment = { x: number; width: number };
  */
 export function SegmentedControl<T extends string>({
 	disabled,
+	isOptionDisabled,
 	onChange,
 	options,
 	value,
 }: {
 	disabled?: boolean;
+	isOptionDisabled?: (value: T) => boolean;
 	onChange: (value: T) => void;
 	options: readonly { label: string; value: T }[];
 	value: T;
@@ -68,12 +70,13 @@ export function SegmentedControl<T extends string>({
 			{active ? <Animated.View pointerEvents="none" style={[styles.thumb, thumbStyle]} /> : null}
 			{options.map((option) => {
 				const isActive = option.value === value;
+				const optionDisabled = disabled || isOptionDisabled?.(option.value) === true;
 
 				return (
 					<Pressable
 						accessibilityRole="button"
-						accessibilityState={{ disabled, selected: isActive }}
-						disabled={disabled}
+						accessibilityState={{ disabled: optionDisabled, selected: isActive }}
+						disabled={optionDisabled}
 						key={option.value}
 						onLayout={(event) => {
 							const { width, x } = event.nativeEvent.layout;
@@ -86,11 +89,18 @@ export function SegmentedControl<T extends string>({
 							});
 						}}
 						onPress={() => onChange(option.value)}
-						style={({ pressed }) => [styles.option, pressed && !disabled ? styles.pressed : null]}
+						style={({ pressed }) => [
+							styles.option,
+							pressed && !optionDisabled ? styles.pressed : null,
+						]}
 					>
 						<Text
 							numberOfLines={1}
-							style={[styles.optionLabel, isActive ? styles.optionLabelActive : null]}
+							style={[
+								styles.optionLabel,
+								isActive ? styles.optionLabelActive : null,
+								optionDisabled ? styles.optionLabelDisabled : null,
+							]}
 						>
 							{option.label}
 						</Text>
@@ -126,6 +136,9 @@ const styles = StyleSheet.create({
 	},
 	optionLabelActive: {
 		color: colors.ink,
+	},
+	optionLabelDisabled: {
+		color: colors.inkSubtle,
 	},
 	pressed: {
 		opacity: opacity.pressed,

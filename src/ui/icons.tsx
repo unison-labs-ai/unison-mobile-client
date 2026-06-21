@@ -24,14 +24,18 @@ import {
 	MessageSquare,
 	Mic,
 	Paperclip,
+	Pencil,
 	Plug,
 	Plus,
 	RefreshCw,
 	Search,
 	Send,
 	Settings,
+	Shield,
+	ShieldCheck,
 	Sparkles,
 	SquareTerminal,
+	Table,
 	Tag,
 	Users,
 	Wrench,
@@ -69,6 +73,7 @@ export type IconName =
 	| "mic"
 	| "note"
 	| "paper-plane"
+	| "pencil"
 	| "plug"
 	| "plus"
 	| "people"
@@ -76,7 +81,10 @@ export type IconName =
 	| "search"
 	| "send"
 	| "settings"
+	| "shield"
+	| "shield-check"
 	| "sparkle"
+	| "table"
 	| "tag"
 	| "terminal"
 	| "wrench"
@@ -108,6 +116,7 @@ const glyphs: Record<IconName, LucideIcon> = {
 	mic: Mic,
 	note: FileText,
 	"paper-plane": Send,
+	pencil: Pencil,
 	plug: Plug,
 	plus: Plus,
 	people: Users,
@@ -115,7 +124,10 @@ const glyphs: Record<IconName, LucideIcon> = {
 	search: Search,
 	send: ArrowUp,
 	settings: Settings,
+	shield: Shield,
+	"shield-check": ShieldCheck,
 	sparkle: Sparkles,
+	table: Table,
 	tag: Tag,
 	terminal: SquareTerminal,
 	wrench: Wrench,

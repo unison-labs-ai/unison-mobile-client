@@ -1,11 +1,14 @@
 import type { PrivacySettings, PrivacySettingsUpdateRequest } from "@unison/contracts";
-import { useEffect, useState } from "react";
+import { useCallback, useState } from "react";
 import { ActivityIndicator, ScrollView, StyleSheet, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 
 import { useAuth } from "../../../src/features/auth/auth-context";
 import { rawAudioRetentionOptions } from "../../../src/features/settings/settings";
 import { getPrivacySettings, updatePrivacySettings } from "../../../src/lib/api";
+import { useApiQuery } from "../../../src/lib/query";
+import { queryClient } from "../../../src/lib/query-client";
+import { queryKeys } from "../../../src/lib/query-keys";
 import { GroupRow, InfoPanel, RowGroup, Section } from "../../../src/ui/components";
 import { NavHeader } from "../../../src/ui/nav-header";
 import { SegmentedControl } from "../../../src/ui/segmented-control";
@@ -15,44 +18,12 @@ import { Toggle } from "../../../src/ui/toggle";
 export default function PrivacySettingsScreen() {
 	const { session } = useAuth();
 	const [error, setError] = useState<string | null>(null);
-	const [loading, setLoading] = useState(true);
 	const [saving, setSaving] = useState(false);
-	const [settings, setSettings] = useState<PrivacySettings | null>(null);
-
-	useEffect(() => {
-		let cancelled = false;
-
-		async function load() {
-			if (!session) {
-				return;
-			}
-
-			setLoading(true);
-			setError(null);
-
-			try {
-				const next = await getPrivacySettings(session.access_token);
-
-				if (!cancelled) {
-					setSettings(next);
-				}
-			} catch (loadError) {
-				if (!cancelled) {
-					setError(loadError instanceof Error ? loadError.message : String(loadError));
-				}
-			} finally {
-				if (!cancelled) {
-					setLoading(false);
-				}
-			}
-		}
-
-		void load();
-
-		return () => {
-			cancelled = true;
-		};
-	}, [session]);
+	const privacy = useApiQuery(
+		queryKeys.privacySettings,
+		useCallback((token: string) => getPrivacySettings(token), []),
+	);
+	const settings = privacy.data;
 
 	async function save(update: PrivacySettingsUpdateRequest) {
 		if (!session) {
@@ -64,7 +35,7 @@ export default function PrivacySettingsScreen() {
 
 		try {
 			const next = await updatePrivacySettings(session.access_token, update);
-			setSettings(next);
+			queryClient.setQueryData<PrivacySettings>(queryKeys.privacySettings, next);
 		} catch (saveError) {
 			setError(saveError instanceof Error ? saveError.message : String(saveError));
 		} finally {
@@ -77,7 +48,10 @@ export default function PrivacySettingsScreen() {
 			<NavHeader title="Privacy" />
 			<ScrollView contentContainerStyle={styles.content}>
 				{error ? <InfoPanel body={error} title="Privacy error" tone="warning" /> : null}
-				{loading ? (
+				{privacy.error ? (
+					<InfoPanel body={privacy.error} title="Privacy error" tone="warning" />
+				) : null}
+				{privacy.loading && !settings ? (
 					<View style={styles.loading}>
 						<ActivityIndicator color={colors.inkSubtle} size="small" />
 					</View>

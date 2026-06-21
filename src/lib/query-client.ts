@@ -54,9 +54,10 @@ const persister = createAsyncStoragePersister({
 
 // Only the small list queries that paint the first screens are worth persisting;
 // the cold-start hydrate is a synchronous read + JSON.parse on the JS thread, so
-// keeping the blob small keeps time-to-first-paint down. On-demand details
-// (["home","section",…], ["automations","detail",…]) and rarely-first-paint reads
-// (tool catalog, permissions, notification prefs, skills) refetch on next mount.
+// keeping the blob small keeps time-to-first-paint down. A few detail/section
+// reads are allowed because they are revisited top-level mobile surfaces
+// (automation detail + Home sections); large session transcript/event queries stay
+// memory-only.
 const PERSISTED_ROOTS = new Set([
 	"home",
 	"threads",
@@ -64,6 +65,7 @@ const PERSISTED_ROOTS = new Set([
 	"approvals",
 	"connections",
 	"automations",
+	"privacy-settings",
 ]);
 
 function shouldPersistQuery(query: Query): boolean {
@@ -73,7 +75,7 @@ function shouldPersistQuery(query: Query): boolean {
 
 	const [root, sub] = query.queryKey;
 
-	if (sub === "section" || sub === "detail") {
+	if (root === "threads" && (sub === "messages" || sub === "events")) {
 		return false;
 	}
 
@@ -81,7 +83,7 @@ function shouldPersistQuery(query: Query): boolean {
 }
 
 export const persistOptions = {
-	buster: "v1", // bump when the cached contract shape changes, to drop stale snapshots
+	buster: "v2", // drops old oversized persisted snapshots from the pre-slim-cache policy
 	dehydrateOptions: { shouldDehydrateQuery: shouldPersistQuery },
 	maxAge: ONE_DAY,
 	persister,

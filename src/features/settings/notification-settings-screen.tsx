@@ -46,7 +46,7 @@ export function NotificationSettingsScreen() {
 		setError(null);
 
 		try {
-			await updateNotificationPreference({
+			const next = await updateNotificationPreference({
 				request: {
 					channel: preference.channel,
 					enabled,
@@ -54,7 +54,23 @@ export function NotificationSettingsScreen() {
 				},
 				token: session.access_token,
 			});
-			await queryClient.invalidateQueries({ queryKey: queryKeys.notificationPreferences });
+			queryClient.setQueryData<NotificationPreference[]>(
+				queryKeys.notificationPreferences,
+				(current) => {
+					const preferences = current ?? [];
+					const replaced = preferences.map((item) =>
+						item.channel === next.channel && item.eventCategory === next.eventCategory
+							? next
+							: item,
+					);
+
+					return replaced.some(
+						(item) => item.channel === next.channel && item.eventCategory === next.eventCategory,
+					)
+						? replaced
+						: [...replaced, next];
+				},
+			);
 		} catch (saveError) {
 			setError(saveError instanceof Error ? saveError.message : String(saveError));
 		} finally {

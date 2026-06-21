@@ -35,8 +35,8 @@ export function automationModeLabel(mode: AutomationMode): string {
 	switch (mode) {
 		case "read_only":
 			return "Read only";
-		case "approval_required":
-			return "Approval required";
+		case "human_in_the_loop":
+			return "Human in the loop";
 		case "autonomous":
 			return "Autonomous";
 		default:

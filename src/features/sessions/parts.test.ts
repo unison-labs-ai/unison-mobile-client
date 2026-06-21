@@ -83,6 +83,22 @@ describe("applyTurnEvent — chronological interleave", () => {
 		expect(tool.kind === "tool" && tool.tool.errorText).toBe("boom");
 	});
 
+	test("a pending approval stays pending instead of becoming an error", () => {
+		const runtime = replay([
+			{ callId: "c1", kind: "tool-started", tool: "reminder.create" },
+			{
+				callId: "c1",
+				kind: "tool-completed",
+				output: { code: "needs_approval" },
+				status: "pending",
+			},
+		]);
+
+		const tool = runtime.parts[0];
+		expect(tool.kind === "tool" && tool.tool.status).toBe("pending");
+		expect(tool.kind === "tool" && tool.tool.output?.code).toBe("needs_approval");
+	});
+
 	test("tool-completed without a start synthesizes a part (replay gap)", () => {
 		const runtime = replay([
 			{ callId: "c9", kind: "tool-completed", status: "completed", tool: "web.search" },

@@ -1,4 +1,11 @@
-import type { AutomationInvocation, AutomationSettingField } from "@unison/contracts";
+import { automationMentionToken } from "@unison/client-core";
+import type {
+	AutomationActionResponse,
+	AutomationDetailResponse,
+	AutomationInvocation,
+	AutomationSettingField,
+	AutomationWithRelations,
+} from "@unison/contracts";
 import { router } from "expo-router";
 import { useCallback, useEffect, useState } from "react";
 import {
@@ -74,9 +81,13 @@ function invocationStatus(invocation: AutomationInvocation): {
 }
 
 // String form of a preference value for text-based inputs.
-function fieldText(value: unknown): string {
+function fieldText(value: unknown, field?: AutomationSettingField): string {
 	if (value === null || value === undefined) {
 		return "";
+	}
+
+	if (field && isJsonEditableField(field) && typeof value === "object") {
+		return JSON.stringify(value, null, 2);
 	}
 
 	if (Array.isArray(value)) {
@@ -108,9 +119,17 @@ function isTextEditableField(field: AutomationSettingField): boolean {
 	);
 }
 
+function isJsonEditableField(field: AutomationSettingField): boolean {
+	return (
+		field.type === "json" ||
+		field.type === "output_destination" ||
+		field.type === "relative_duration" ||
+		field.type === "repeated_object"
+	);
+}
+
 // One preference control. Booleans toggle, selects chip-pick, text-ish types
-// edit inline, lists edit comma-separated; anything richer is read-only here
-// (structure belongs to the assistant / web — decisions.md MD-6).
+// edit inline, lists edit comma-separated, and structured values edit as JSON.
 function PreferenceField({
 	field,
 	onChange,
@@ -153,7 +172,7 @@ function PreferenceField({
 		);
 	}
 
-	if (isTextEditableField(field) || isListField(field)) {
+	if (isTextEditableField(field) || isListField(field) || isJsonEditableField(field)) {
 		return (
 			<View style={styles.fieldBlock}>
 				<Text style={styles.fieldLabel}>{field.label}</Text>
@@ -163,11 +182,20 @@ function PreferenceField({
 				<TextInput
 					autoCapitalize="none"
 					keyboardType={field.type === "number" ? "numeric" : "default"}
-					multiline={field.type === "textarea"}
+					multiline={field.type === "textarea" || isJsonEditableField(field)}
 					onChangeText={(text) => {
 						if (field.type === "number") {
 							const parsed = Number(text);
 							onChange(text.trim() === "" ? null : Number.isFinite(parsed) ? parsed : text);
+							return;
+						}
+
+						if (isJsonEditableField(field)) {
+							try {
+								onChange(text.trim() === "" ? null : JSON.parse(text));
+							} catch {
+								onChange(text);
+							}
 							return;
 						}
 
@@ -185,14 +213,19 @@ function PreferenceField({
 					}}
 					placeholder={field.placeholder}
 					placeholderTextColor={colors.inkSubtle}
-					style={[styles.fieldInput, field.type === "textarea" ? styles.fieldInputTall : null]}
-					defaultValue={fieldText(value)}
+					style={[
+						styles.fieldInput,
+						field.type === "textarea" || isJsonEditableField(field) ? styles.fieldInputTall : null,
+					]}
+					defaultValue={fieldText(value, field)}
 				/>
 			</View>
 		);
 	}
 
-	return <GroupRow description={field.description} title={field.label} value={fieldText(value)} />;
+	return (
+		<GroupRow description={field.description} title={field.label} value={fieldText(value, field)} />
+	);
 }
 
 // The automation detail (screens.md §4): monitor + remote control. Sessions
@@ -227,6 +260,40 @@ export function AutomationDetailScreen({ automationId }: { automationId: string 
 		}
 	}, [detail?.automation.id, settingsVersion]);
 
+	function patchAutomationCaches(next: AutomationActionResponse) {
+		queryClient.setQueryData<AutomationDetailResponse>(
+			queryKeys.automation(automationId),
+			(current) => {
+				if (!current) {
+					return current;
+				}
+
+				return {
+					...current,
+					automation: next.automation,
+					integrationHealth: next.integrationHealth ?? current.integrationHealth,
+					runStats: next.runStats,
+					toolBindings: next.toolBindings,
+					triggers: next.triggers,
+				};
+			},
+		);
+		queryClient.setQueryData<AutomationWithRelations[]>(queryKeys.automations, (current) =>
+			current
+				? current.map((item) =>
+						item.automation.id === next.automation.id
+							? {
+									automation: next.automation,
+									runStats: next.runStats,
+									toolBindings: next.toolBindings,
+									triggers: next.triggers,
+								}
+							: item,
+					)
+				: current,
+		);
+	}
+
 	async function runNow() {
 		if (!session || busy) {
 			return;
@@ -237,9 +304,19 @@ export function AutomationDetailScreen({ automationId }: { automationId: string 
 		setMessage(null);
 
 		try {
-			await runAutomation(session.access_token, automationId);
+			const invocation = await runAutomation(session.access_token, automationId);
+			queryClient.setQueryData<AutomationDetailResponse>(
+				queryKeys.automation(automationId),
+				(current) =>
+					current
+						? {
+								...current,
+								recentInvocations: [invocation, ...current.recentInvocations].slice(0, 10),
+							}
+						: current,
+			);
 			setMessage("Starting a session — it will appear under Sessions once it begins.");
-			await detailQuery.refresh();
+			void detailQuery.refresh();
 		} catch (runError) {
 			setActionError(runError instanceof Error ? runError.message : String(runError));
 		} finally {
@@ -256,13 +333,12 @@ export function AutomationDetailScreen({ automationId }: { automationId: string 
 		setActionError(null);
 
 		try {
-			await updateAutomation({
+			const updated = await updateAutomation({
 				automationId,
 				request: { status: enabled ? "enabled" : "disabled" },
 				token: session.access_token,
 			});
-			await detailQuery.refresh();
-			void queryClient.invalidateQueries({ queryKey: queryKeys.automations });
+			patchAutomationCaches(updated);
 		} catch (toggleError) {
 			setActionError(toggleError instanceof Error ? toggleError.message : String(toggleError));
 		} finally {
@@ -275,9 +351,14 @@ export function AutomationDetailScreen({ automationId }: { automationId: string 
 			return;
 		}
 
+		// Seed the composer with this automation's mention token, mirroring web's
+		// "Edit with assistant" — the agent applies the edits to the exact one.
 		router.push({
 			params: {
-				seed: `Edit my "${detail.automation.name}" automation: `,
+				seed: `Update ${automationMentionToken({
+					id: detail.automation.id,
+					name: detail.automation.name,
+				})}: `,
 				sessionId: "new",
 			},
 			pathname: "/sessions/[sessionId]",
@@ -336,13 +417,13 @@ export function AutomationDetailScreen({ automationId }: { automationId: string 
 		setMessage(null);
 
 		try {
-			await updateAutomationSettings({
+			const updated = await updateAutomationSettings({
 				automationId,
 				request: { settingsValues: preferenceDraft },
 				token: session.access_token,
 			});
+			patchAutomationCaches(updated);
 			setMessage("Preferences saved.");
-			await detailQuery.refresh();
 		} catch (saveError) {
 			setActionError(saveError instanceof Error ? saveError.message : String(saveError));
 		} finally {
