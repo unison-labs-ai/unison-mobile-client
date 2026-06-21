@@ -1,0 +1,27 @@
+// Feature-local re-exports of the shared mobile API client functions for
+// automations, so screens import from a single feature module.
+export {
+	createAutomation,
+	createAutomationTrigger,
+	disableAutomationTrigger,
+	dryRunAutomation,
+	exportAutomation,
+	getAutomation,
+	getAutomationMemories,
+	getAutomationRunDetail,
+	getAutomationWebhook,
+	importAutomation,
+	listAutomationInvocations,
+	listAutomations,
+	listAutomationTemplates,
+	listTools,
+	previewAutomationPrompt,
+	runAutomation,
+	updateAutomation,
+	updateAutomationAccountScope,
+	updateAutomationMemories,
+	updateAutomationSettings,
+	updateAutomationTools,
+	updateAutomationTrigger,
+	updateAutomationWebhook,
+} from "../../lib/api";

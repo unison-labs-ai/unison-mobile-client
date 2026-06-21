@@ -1,0 +1,21 @@
+node_modules
+dist
+.turbo
+*.tsbuildinfo
+.env
+.env.*local
+.DS_Store
+*.log
+
+# Expo
+.expo
+.expo-shared
+web-build
+
+# Native build output (CNG-generated)
+/android
+/ios
+
+# @bacons/apple-targets regenerates these into the committed target dirs on prebuild.
+targets/**/generated.entitlements
+targets/**/Assets.xcassets/

@@ -1,0 +1,8 @@
+{
+	"name": "unison-live-activity",
+	"version": "0.0.0",
+	"private": true,
+	"description": "Unison Dynamic Island / Live Activity + Action Button bridge (iOS).",
+	"main": "index.ts",
+	"types": "index.ts"
+}

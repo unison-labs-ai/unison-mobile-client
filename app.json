@@ -1,0 +1,88 @@
+{
+	"expo": {
+		"name": "Unison",
+		"slug": "unison-mobile",
+		"version": "1.0.0",
+		"icon": "./assets/icon.png",
+		"orientation": "portrait",
+		"scheme": "unison",
+		"userInterfaceStyle": "automatic",
+		"newArchEnabled": true,
+		"ios": {
+			"bundleIdentifier": "com.unison.mobilebrain",
+			"supportsTablet": false,
+			"config": {
+				"usesNonExemptEncryption": false
+			},
+			"infoPlist": {
+				"UIBackgroundModes": ["audio"]
+			}
+		},
+		"android": {
+			"package": "com.unison.mobilebrain",
+			"permissions": ["android.permission.RECORD_AUDIO", "android.permission.MODIFY_AUDIO_SETTINGS"]
+		},
+		"plugins": [
+			"expo-router",
+			"expo-dev-client",
+			[
+				"@react-native-google-signin/google-signin",
+				{
+					"iosUrlScheme": "com.googleusercontent.apps.692703945366-futvv43qunlsppa1dk49cfdvij027ses"
+				}
+			],
+			"expo-secure-store",
+			[
+				"expo-notifications",
+				{
+					"defaultChannel": "default"
+				}
+			],
+			[
+				"expo-audio",
+				{
+					"microphonePermission": "Allow Unison to capture your voice notes.",
+					"enableBackgroundPlayback": false,
+					"enableBackgroundRecording": true
+				}
+			],
+			[
+				"expo-image-picker",
+				{
+					"photosPermission": "Allow Unison to attach photos to your chat messages.",
+					"cameraPermission": "Allow Unison to take photos for your chat messages."
+				}
+			],
+			"expo-font",
+			"expo-image",
+			"expo-splash-screen",
+			[
+				"expo-build-properties",
+				{
+					"ios": {
+						"extraPods": [
+							{ "name": "GoogleUtilities", "modular_headers": true },
+							{ "name": "RecaptchaInterop", "modular_headers": true },
+							{ "name": "GTMSessionFetcher", "modular_headers": true },
+							{ "name": "AppAuth", "modular_headers": true },
+							{ "name": "PromisesObjC", "modular_headers": true }
+						]
+					}
+				}
+			],
+			"@bacons/apple-targets",
+			"./plugins/withUnisonLiveActivity.cjs"
+		],
+		"experiments": {
+			"reactCompiler": true,
+			"typedRoutes": true
+		},
+		"extra": {
+			"router": {},
+			"eas": {
+				"projectId": "6b3db224-23e4-4e61-a1bc-c542a5a8c8bb"
+			}
+		},
+		"owner": "unison-labs-ai"
+	}
+}

@@ -1,0 +1,72 @@
+{
+	"cli": {
+		"version": ">= 12.0.0",
+		"appVersionSource": "remote"
+	},
+	"build": {
+		"base": {
+			"env": {
+				"EXPO_PUBLIC_API_BASE_URL": "https://api.staging.unisonlabs.ai",
+				"EXPO_PUBLIC_SUPABASE_URL": "https://ipaxemagkkjkzwfqosmd.supabase.co",
+				"EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY": "sb_publishable_BW8kmfYGdIs8Ypc73WQW1A_hG4Cu6rg",
+				"EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID": "692703945366-hgh5hkanf6akji6dvmahvs86t87j8jn9.apps.googleusercontent.com",
+				"EXPO_PUBLIC_GOOGLE_ANDROID_CLIENT_ID": "692703945366-tgfk6elsui2nanjc6mhal3rk5lcu87g8.apps.googleusercontent.com",
+				"EXPO_PUBLIC_SENTRY_ENVIRONMENT": "staging"
+			}
+		},
+		"development": {
+			"extends": "base",
+			"developmentClient": true,
+			"distribution": "internal",
+			"env": {
+				"APP_VARIANT": "staging",
+				"EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID": "692703945366-is3d09umvbgqim3ngiuahaufrm996t19.apps.googleusercontent.com"
+			}
+		},
+		"preview": {
+			"extends": "base",
+			"distribution": "internal",
+			"developmentClient": false,
+			"ios": {
+				"simulator": false
+			},
+			"android": {
+				"buildType": "apk"
+			},
+			"env": {
+				"APP_VARIANT": "staging",
+				"EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID": "692703945366-is3d09umvbgqim3ngiuahaufrm996t19.apps.googleusercontent.com"
+			}
+		},
+		"staging": {
+			"extends": "base",
+			"distribution": "store",
+			"developmentClient": false,
+			"autoIncrement": true,
+			"env": {
+				"APP_VARIANT": "staging",
+				"EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID": "692703945366-is3d09umvbgqim3ngiuahaufrm996t19.apps.googleusercontent.com"
+			}
+		},
+		"production": {
+			"extends": "base",
+			"distribution": "store",
+			"developmentClient": false,
+			"autoIncrement": true,
+			"env": {
+				"APP_VARIANT": "production",
+				"EXPO_PUBLIC_API_BASE_URL": "https://api.unisonlabs.ai",
+				"EXPO_PUBLIC_SUPABASE_URL": "https://auth.unisonlabs.ai",
+				"EXPO_PUBLIC_SUPABASE_PUBLISHABLE_KEY": "sb_publishable_07XVxcq8ZKApIQhFbpL-xA_NvtA2foy",
+				"EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID": "978313058044-solfvadl9gh73oqnccuvnpbai2r0qq35.apps.googleusercontent.com",
+				"EXPO_PUBLIC_GOOGLE_ANDROID_CLIENT_ID": "978313058044-fcfqug0ot1eo0juindes70pgqtfgegln.apps.googleusercontent.com",
+				"EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID": "978313058044-u2tchrkqf1lr7396469kcnc3tbq4tomh.apps.googleusercontent.com",
+				"EXPO_PUBLIC_SENTRY_ENVIRONMENT": "production"
+			}
+		}
+	},
+	"submit": {
+		"staging": {},
+		"production": {}
+	}
+}
